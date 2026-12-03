@@ -1,0 +1,378 @@
+import React, { forwardRef, useEffect, useImperativeHandle } from 'react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import TextAlign from '@tiptap/extension-text-align';
+import { Table } from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableCell from '@tiptap/extension-table-cell';
+import TableHeader from '@tiptap/extension-table-header';
+import Placeholder from '@tiptap/extension-placeholder';
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  Bold,
+  Heading1,
+  Heading2,
+  Italic,
+  List,
+  ListOrdered,
+  Minus,
+  Quote,
+  Redo2,
+  Strikethrough,
+  Table as TableIcon,
+  Trash2,
+  Underline as UnderlineIcon,
+  Undo2,
+} from 'lucide-react';
+
+import type { DocumentFontStyle } from '../types';
+import { formatDictationInsertion } from '../utils/speechDictation';
+import { getOfficialDocFontClass } from './OfficialDocChrome';
+
+export interface TiptapWordProcessorHandle {
+  insertText: (text: string) => void;
+}
+
+interface TiptapWordProcessorProps {
+  value: string;
+  onChange: (html: string) => void;
+  placeholder: string;
+  fontStyle: DocumentFontStyle;
+  paperMode?: boolean;
+  toolbarRight?: React.ReactNode;
+}
+
+export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapWordProcessorProps>(
+  ({ value, onChange, placeholder, fontStyle, paperMode = false, toolbarRight }, ref) => {
+    const fontClass = getOfficialDocFontClass(fontStyle);
+
+    const editor = useEditor({
+      extensions: [
+        StarterKit.configure({
+          heading: { levels: [1, 2, 3] },
+        }),
+        TextAlign.configure({
+          types: ['heading', 'paragraph'],
+        }),
+        Table.configure({
+          resizable: true,
+        }),
+        TableRow,
+        TableHeader,
+        TableCell,
+        Placeholder.configure({
+          placeholder,
+        }),
+      ],
+      content: value,
+      editorProps: {
+        attributes: {
+          class: paperMode
+            ? `tiptap-editor-content tiptap-paper-editor px-1 py-2 ${fontClass}`
+            : `tiptap-editor-content px-5 py-4 ${fontClass}`,
+          'aria-label': 'Official document body editor',
+        },
+      },
+      onUpdate: ({ editor: ed }) => {
+        onChange(ed.getHTML());
+      },
+    });
+
+    // Sync fontStyle class dynamically when user switches typography in composer bar
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return;
+      editor.setOptions({
+        editorProps: {
+          attributes: {
+            class: paperMode
+              ? `tiptap-editor-content tiptap-paper-editor px-1 py-2 ${fontClass}`
+              : `tiptap-editor-content px-5 py-4 ${fontClass}`,
+            'aria-label': 'Official document body editor',
+          },
+        },
+      });
+    }, [editor, fontClass, paperMode]);
+
+    // Sync external template load into Tiptap without clobbering active cursor typing
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return;
+      if (value !== editor.getHTML()) {
+        editor.commands.setContent(value || '<p></p>', { emitUpdate: false });
+      }
+    }, [value, editor]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        insertText(rawText: string) {
+          if (!editor || editor.isDestroyed) return;
+          const { from } = editor.state.selection;
+          const charBefore =
+            from > 1 ? editor.state.doc.textBetween(from - 1, from, '') : '';
+          const needsLeadingSpace = charBefore.length > 0 && !/\s/.test(charBefore);
+          const formatted = formatDictationInsertion(rawText, needsLeadingSpace);
+          if (!formatted) return;
+          editor.chain().focus().insertContent(formatted).run();
+        },
+      }),
+      [editor]
+    );
+
+    if (!editor) return null;
+
+    const btnClass = (active: boolean) =>
+      paperMode
+        ? `inline-flex items-center justify-center rounded-md w-7 h-7 transition-colors cursor-pointer shrink-0 ${
+            active
+              ? 'bg-neutral-900 text-white'
+              : 'text-neutral-600 hover:bg-neutral-200/80 hover:text-neutral-950'
+          }`
+        : `inline-flex items-center justify-center rounded-md min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2.5 py-2 text-sm transition-colors cursor-pointer shrink-0 ${
+            active
+              ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]'
+              : 'text-[var(--kcn-text-muted)] hover:bg-[var(--kcn-surface)] hover:text-[var(--kcn-text)]'
+          }`;
+
+    const dividerClass = paperMode
+      ? 'h-3.5 w-px bg-neutral-300 mx-0.5 shrink-0'
+      : 'h-4 w-px bg-[var(--kcn-border)] mx-1 shrink-0';
+
+    return (
+      <div
+        className={
+          paperMode
+            ? 'rounded-lg border border-transparent hover:border-neutral-200 focus-within:border-neutral-300 transition-colors'
+            : 'rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] overflow-hidden'
+        }
+      >
+        {/* Tiptap Formatting Toolbar */}
+        <div
+          role="toolbar"
+          aria-label="Word processor formatting toolbar"
+          className={
+            paperMode
+              ? 'flex flex-nowrap sm:flex-wrap items-center gap-0.5 overflow-x-auto rounded-lg border border-neutral-200 bg-neutral-50/95 px-2 py-1.5 mb-2'
+              : 'flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto border-b border-[var(--kcn-border)] bg-[var(--kcn-surface-alt)] px-2.5 sm:px-3 py-2 sm:py-2.5'
+          }
+        >
+          <button
+            type="button"
+            title="H1"
+            aria-label="Heading 1"
+            onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+            className={btnClass(editor.isActive('heading', { level: 1 }))}
+          >
+            <Heading1 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="H2"
+            aria-label="Heading 2"
+            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+            className={btnClass(editor.isActive('heading', { level: 2 }))}
+          >
+            <Heading2 className="w-3.5 h-3.5" />
+          </button>
+
+          <span className={dividerClass} aria-hidden="true" />
+
+          <button
+            type="button"
+            title="Bold"
+            aria-label="Bold"
+            onClick={() => editor.chain().focus().toggleBold().run()}
+            className={btnClass(editor.isActive('bold'))}
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Italic"
+            aria-label="Italic"
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+            className={btnClass(editor.isActive('italic'))}
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Underline"
+            aria-label="Underline"
+            onClick={() => editor.chain().focus().toggleUnderline().run()}
+            className={btnClass(editor.isActive('underline'))}
+          >
+            <UnderlineIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Strikethrough"
+            aria-label="Strikethrough"
+            onClick={() => editor.chain().focus().toggleStrike().run()}
+            className={btnClass(editor.isActive('strike'))}
+          >
+            <Strikethrough className="w-3.5 h-3.5" />
+          </button>
+
+          <span className={dividerClass} aria-hidden="true" />
+
+          <button
+            type="button"
+            title="Align left"
+            aria-label="Align left"
+            onClick={() => editor.chain().focus().setTextAlign('left').run()}
+            className={btnClass(editor.isActive({ textAlign: 'left' }))}
+          >
+            <AlignLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Align center"
+            aria-label="Align center"
+            onClick={() => editor.chain().focus().setTextAlign('center').run()}
+            className={btnClass(editor.isActive({ textAlign: 'center' }))}
+          >
+            <AlignCenter className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Align right"
+            aria-label="Align right"
+            onClick={() => editor.chain().focus().setTextAlign('right').run()}
+            className={btnClass(editor.isActive({ textAlign: 'right' }))}
+          >
+            <AlignRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Justify"
+            aria-label="Justify"
+            onClick={() => editor.chain().focus().setTextAlign('justify').run()}
+            className={btnClass(editor.isActive({ textAlign: 'justify' }))}
+          >
+            <AlignJustify className="w-3.5 h-3.5" />
+          </button>
+
+          <span className={dividerClass} aria-hidden="true" />
+
+          <button
+            type="button"
+            title="Bullet list"
+            aria-label="Bullet list"
+            onClick={() => editor.chain().focus().toggleBulletList().run()}
+            className={btnClass(editor.isActive('bulletList'))}
+          >
+            <List className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Ordered list"
+            aria-label="Ordered list"
+            onClick={() => editor.chain().focus().toggleOrderedList().run()}
+            className={btnClass(editor.isActive('orderedList'))}
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Blockquote"
+            aria-label="Blockquote"
+            onClick={() => editor.chain().focus().toggleBlockquote().run()}
+            className={btnClass(editor.isActive('blockquote'))}
+          >
+            <Quote className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Horizontal rule"
+            aria-label="Horizontal rule"
+            onClick={() => editor.chain().focus().setHorizontalRule().run()}
+            className={btnClass(false)}
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+
+          <span className={dividerClass} aria-hidden="true" />
+
+          <button
+            type="button"
+            title="Insert table"
+            aria-label="Insert table"
+            onClick={() =>
+              editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+            }
+            className={btnClass(editor.isActive('table'))}
+          >
+            <TableIcon className="w-3.5 h-3.5" />
+          </button>
+          {editor.isActive('table') && (
+            <>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().addRowAfter().run()}
+                className={
+                  paperMode
+                    ? 'px-1.5 py-0.5 text-[11px] font-medium rounded border border-neutral-300 text-neutral-700 hover:bg-neutral-200 cursor-pointer whitespace-nowrap'
+                    : 'px-2 py-1 text-[11px] font-medium rounded border border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer whitespace-nowrap'
+                }
+              >
+                +Row
+              </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().addColumnAfter().run()}
+                className={
+                  paperMode
+                    ? 'px-1.5 py-0.5 text-[11px] font-medium rounded border border-neutral-300 text-neutral-700 hover:bg-neutral-200 cursor-pointer whitespace-nowrap'
+                    : 'px-2 py-1 text-[11px] font-medium rounded border border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer whitespace-nowrap'
+                }
+              >
+                +Col
+              </button>
+              <button
+                type="button"
+                title="Delete table"
+                aria-label="Delete table"
+                onClick={() => editor.chain().focus().deleteTable().run()}
+                className={btnClass(false)}
+              >
+                <Trash2 className="w-3.5 h-3.5 text-red-600" />
+              </button>
+            </>
+          )}
+
+          <div className="ml-auto flex items-center gap-0.5 shrink-0">
+            {toolbarRight}
+            <button
+              type="button"
+              title="Undo"
+              aria-label="Undo"
+              onClick={() => editor.chain().focus().undo().run()}
+              className={btnClass(false)}
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Redo"
+              aria-label="Redo"
+              onClick={() => editor.chain().focus().redo().run()}
+              className={btnClass(false)}
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Editor Area */}
+        <div className="overflow-x-auto">
+          <EditorContent editor={editor} />
+        </div>
+      </div>
+    );
+  }
+);
+
+TiptapWordProcessor.displayName = 'TiptapWordProcessor';

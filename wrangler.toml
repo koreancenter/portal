@@ -1,0 +1,30 @@
+# Cloudflare Pages + D1 + R2 Configuration for portal.koreancenter.net
+name = "portal"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "dist"
+
+[vars]
+APP_URL = "https://portal.koreancenter.net"
+ADMIN_LOGIN_ID = "kcn-admin"
+
+# Step 1: Create D1 database and apply migrations:
+#   npx wrangler d1 create kcn-portal-db
+#   npx wrangler d1 migrations apply kcn-portal-db --remote
+# Step 2: Uncomment below and paste the real database_id from Step 1:
+[[d1_databases]]
+binding = "DB"
+database_name = "kcn-portal-db"
+database_id = "0a240024-678d-4812-b9a9-83774b23bb5b"
+migrations_dir = "migrations"
+
+# Step 3: Create R2 bucket and uncomment below:
+#   npx wrangler r2 bucket create kcn-official-docs
+[[r2_buckets]]
+binding = "R2_DOCS"
+bucket_name = "kcn-official-docs"
+
+# Step 4 (Optional): Enable real official document email delivery via Resend:
+#   npx wrangler secret put RESEND_API_KEY
+#   And add MAIL_FROM = "KCN Secretariat <official@koreancenter.net>" under [vars]
+

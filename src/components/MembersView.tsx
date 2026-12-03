@@ -1,0 +1,880 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Copy,
+  Check,
+  Eye,
+  EyeOff,
+  FolderCog,
+  KeyRound,
+  Search,
+  ShieldAlert,
+  Download,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import type { TranslationDict } from '../i18n/translations';
+import type { AuthUser, Jurisdiction, Member, MemberGroup, MemberRole } from '../types';
+import { filterMembers } from '../utils/memberSearch';
+import {
+  evaluateMemberPrivacyCompliance,
+  maskEmail,
+  maskName,
+  maskPhone,
+} from '../utils/privacy';
+import { MemberGroupsModal } from './MemberGroupsModal';
+
+interface MembersViewProps {
+  t: TranslationDict;
+  currentUser: AuthUser;
+  members: Member[];
+  groups: MemberGroup[];
+  maskPii: boolean;
+  onToggleMaskPii: () => void;
+  onCreateMember: (payload: {
+    loginId?: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    organization: string;
+    branchCode: string;
+    branchName: string;
+    title: string;
+    role: MemberRole;
+    jurisdiction: Jurisdiction;
+    consentPipa: boolean;
+    consentUuPdp: boolean;
+    consentCrossBorder: boolean;
+  }) => Promise<{ loginId: string; temporaryPassword: string } | null>;
+  onResetPassword: (memberId: string) => Promise<{ loginId: string; temporaryPassword: string } | null>;
+  onAnonymizeMember: (memberId: string) => Promise<void>;
+  onExportMemberJson: (member: Member) => void;
+  onSaveGroup: (payload: { code: string; name: string }) => Promise<void>;
+  onDeleteGroup: (code: string) => Promise<void>;
+}
+
+export const MembersView: React.FC<MembersViewProps> = ({
+  t,
+  currentUser,
+  members,
+  groups,
+  maskPii,
+  onToggleMaskPii,
+  onCreateMember,
+  onResetPassword,
+  onAnonymizeMember,
+  onExportMemberJson,
+  onSaveGroup,
+  onDeleteGroup,
+}) => {
+  const [query, setQuery] = useState('');
+  const [branchFilter, setBranchFilter] = useState('all');
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showGroupsModal, setShowGroupsModal] = useState(false);
+  const [issuedCreds, setIssuedCreds] = useState<{ loginId: string; temporaryPassword: string } | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [confirmEraseId, setConfirmEraseId] = useState<string | null>(null);
+  const [formError, setFormError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  // Create Member Form State
+  const [fullName, setFullName] = useState('');
+  const [organization, setOrganization] = useState('');
+  const [branchCode, setBranchCode] = useState(() => groups[0]?.code ?? 'HQ');
+  const [branchName, setBranchName] = useState(() => groups[0]?.name ?? '서울 본부');
+  const [title, setTitle] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [role, setRole] = useState<MemberRole>('member');
+  const [consentPipa, setConsentPipa] = useState(true);
+  const [consentUuPdp, setConsentUuPdp] = useState(true);
+  const [consentCrossBorder, setConsentCrossBorder] = useState(true);
+
+  const isAdmin = currentUser.role === 'admin';
+  const canManageMembers = isAdmin || currentUser.role === 'author';
+
+  // Keep selected group synchronized if groups are added, renamed, or deleted
+  useEffect(() => {
+    if (groups.length === 0) return;
+    const matched = groups.find((g) => g.code === branchCode);
+    if (matched) {
+      if (matched.name !== branchName) setBranchName(matched.name);
+    } else {
+      setBranchCode(groups[0].code);
+      setBranchName(groups[0].name);
+    }
+  }, [groups, branchCode, branchName]);
+
+  const branches = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const g of groups) {
+      if (!seen.has(g.code)) {
+        seen.add(g.code);
+        ordered.push(g.code);
+      }
+    }
+    const extra = members
+      .map((m) => m.branchCode)
+      .filter((code) => Boolean(code) && !seen.has(code))
+      .sort();
+    for (const code of extra) {
+      if (!seen.has(code)) {
+        seen.add(code);
+        ordered.push(code);
+      }
+    }
+    return ordered;
+  }, [groups, members]);
+
+  const filtered = useMemo(
+    () => filterMembers(members, { query, branchCode: branchFilter }),
+    [members, query, branchFilter]
+  );
+
+  const isFiltering = query.trim().length > 0 || branchFilter !== 'all';
+
+  const handleCopy = async (text: string, field: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(null), 1500);
+    } catch {
+      // Clipboard fallback ignored cleanly
+    }
+  };
+
+  const handleGroupSelect = (code: string) => {
+    setBranchCode(code);
+    const matched = groups.find((g) => g.code === code);
+    if (matched) {
+      setBranchName(matched.name);
+    }
+  };
+
+  const handleSubmitCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    if (!fullName.trim() || !email.trim() || !organization.trim()) {
+      setFormError('필수 항목(성명, 소속, 이메일)을 입력해 주세요.');
+      return;
+    }
+    const derivedJurisdiction: Jurisdiction =
+      consentPipa && consentUuPdp ? 'GLOBAL' : consentUuPdp ? 'ID' : 'KR';
+    setSubmitting(true);
+    try {
+      const creds = await onCreateMember({
+        fullName: fullName.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        organization: organization.trim(),
+        branchCode,
+        branchName: branchName.trim(),
+        title: title.trim(),
+        role,
+        jurisdiction: derivedJurisdiction,
+        consentPipa,
+        consentUuPdp,
+        consentCrossBorder,
+      });
+      if (creds) {
+        setIssuedCreds(creds);
+        setShowCreateModal(false);
+        setFullName('');
+        setOrganization('');
+        setTitle('');
+        setEmail('');
+        setPhone('');
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to create member');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const roleLabel = (r: MemberRole) => {
+    if (r === 'admin') return t.members.roleAdmin;
+    if (r === 'approver') return t.members.roleApprover;
+    if (r === 'author') return t.members.roleAuthor;
+    return t.members.roleMember;
+  };
+
+  return (
+    <div className="space-y-5 sm:space-y-7">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border)] pb-4 sm:pb-6">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)] truncate">
+            {t.members.title}
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            aria-label={maskPii ? t.members.unmaskPii : t.members.maskPii}
+            title={maskPii ? t.members.unmaskPii : t.members.maskPii}
+            onClick={onToggleMaskPii}
+            className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
+          >
+            {maskPii ? <Eye className="w-4 h-4" aria-hidden="true" /> : <EyeOff className="w-4 h-4" aria-hidden="true" />}
+          </button>
+
+          {canManageMembers && (
+            <>
+              <button
+                type="button"
+                aria-label={t.members.manageGroups}
+                title={t.members.manageGroups}
+                onClick={() => setShowGroupsModal(true)}
+                className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
+              >
+                <FolderCog className="w-4 h-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                aria-label={t.members.addMember}
+                title={t.members.addMember}
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* One-time Issued Credentials Notice */}
+      {issuedCreds && (
+        <div
+          role="region"
+          aria-label={t.members.issuedBannerTitle}
+          className="rounded-xl border border-[var(--kcn-accent)] bg-[var(--kcn-accent-soft)] p-6 space-y-4"
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-[var(--kcn-text)]">{t.members.issuedBannerTitle}</h2>
+              <p className="text-sm text-[var(--kcn-text-muted)] mt-1">{t.members.issuedBannerDesc}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIssuedCreds(null)}
+              className="text-sm font-medium text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer"
+            >
+              {t.common.close}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--kcn-text-muted)]">{t.members.generatedId}</div>
+                <div className="font-mono text-base font-bold text-[var(--kcn-text)] mt-0.5">{issuedCreds.loginId}</div>
+              </div>
+              <button
+                type="button"
+                aria-label={copiedField === 'id' ? t.common.copied : t.common.copy}
+                title={copiedField === 'id' ? t.common.copied : t.common.copy}
+                onClick={() => handleCopy(issuedCreds.loginId, 'id')}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors cursor-pointer shrink-0"
+              >
+                {copiedField === 'id' ? <Check className="w-4 h-4" aria-hidden="true" /> : <Copy className="w-4 h-4" aria-hidden="true" />}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--kcn-text-muted)]">{t.members.generatedPass}</div>
+                <div className="font-mono text-base font-bold text-[var(--kcn-text)] mt-0.5">{issuedCreds.temporaryPassword}</div>
+              </div>
+              <button
+                type="button"
+                aria-label={copiedField === 'pw' ? t.common.copied : t.common.copy}
+                title={copiedField === 'pw' ? t.common.copied : t.common.copy}
+                onClick={() => handleCopy(issuedCreds.temporaryPassword, 'pw')}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors cursor-pointer shrink-0"
+              >
+                {copiedField === 'pw' ? <Check className="w-4 h-4" aria-hidden="true" /> : <Copy className="w-4 h-4" aria-hidden="true" />}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Search & Group Filter Row */}
+      <div className="space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3.5">
+          <div className="relative w-full sm:flex-1 sm:min-w-[260px]">
+            <Search
+              className="w-[18px] h-[18px] text-[var(--kcn-text-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              id="members-search-input"
+              type="text"
+              role="searchbox"
+              aria-label={t.members.searchPlaceholder}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) {
+                  setQuery('');
+                }
+              }}
+              placeholder={t.members.searchPlaceholder}
+              className="w-full min-h-[44px] rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] pl-10 pr-10 py-2.5 text-base sm:text-[15px] text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
+            />
+            {query.length > 0 && (
+              <button
+                type="button"
+                aria-label={t.members.clearSearch}
+                onClick={() => setQuery('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[36px] min-h-[36px] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="w-full sm:w-auto flex items-center gap-1 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-1 overflow-x-auto max-w-full">
+            <button
+              type="button"
+              onClick={() => setBranchFilter('all')}
+              className={`min-h-[36px] px-3 py-1.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                branchFilter === 'all'
+                  ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] font-semibold'
+                  : 'text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
+              }`}
+            >
+              {t.common.all} ({members.length})
+            </button>
+            {branches.map((code) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setBranchFilter(code)}
+                className={`min-h-[36px] px-3 py-1.5 text-sm font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  branchFilter === code
+                    ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] font-semibold'
+                    : 'text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
+                }`}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {isFiltering && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--kcn-text-muted)] px-0.5"
+          >
+            <span className="font-mono tabular-nums">
+              {filtered.length} / {members.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setBranchFilter('all');
+              }}
+              className="text-[var(--kcn-accent)] hover:underline font-semibold cursor-pointer"
+            >
+              {t.members.resetFilters}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Mobile Member Roster Cards (< md) */}
+      <div className="md:hidden space-y-3">
+        {filtered.length === 0 ? (
+          <div className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] py-10 px-5 text-center text-sm text-[var(--kcn-text-muted)] space-y-2.5">
+            <p>{isFiltering ? t.members.noSearchMatches : t.common.empty}</p>
+            {isFiltering && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setBranchFilter('all');
+                }}
+                className="text-sm font-semibold text-[var(--kcn-accent)] hover:underline cursor-pointer"
+              >
+                {t.members.resetFilters}
+              </button>
+            )}
+          </div>
+        ) : (
+          filtered.map((m) => {
+            const privacy = evaluateMemberPrivacyCompliance(m);
+            const isAnon = m.status === 'anonymized';
+            return (
+              <article
+                key={m.id}
+                className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-4 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-base font-bold text-[var(--kcn-text)] truncate">
+                      {maskPii && !isAnon ? maskName(m.fullName) : m.fullName}
+                    </div>
+                    <div className="text-xs font-mono text-[var(--kcn-text-muted)] mt-0.5 tabular-nums">
+                      {m.loginId} · {isAnon ? t.common.anonymized : t.common.active}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--kcn-text)]">
+                    {roleLabel(m.role)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-1.5 text-sm border-t border-[var(--kcn-border)] pt-3">
+                  <div className="text-[var(--kcn-text)]">
+                    <span className="font-mono text-xs text-[var(--kcn-text-muted)] mr-1.5">{m.branchCode}</span>
+                    <span>{m.branchName}</span>
+                    {m.title ? <span className="text-[var(--kcn-text-muted)]"> · {m.title}</span> : null}
+                  </div>
+                  <div className="text-xs text-[var(--kcn-text-muted)]">{m.organization}</div>
+                  <div className="font-mono text-xs text-[var(--kcn-text)] break-all tabular-nums pt-0.5">
+                    {maskPii && !isAnon ? maskEmail(m.email) : m.email}
+                  </div>
+                  <div className="font-mono text-xs text-[var(--kcn-text-muted)] tabular-nums">
+                    {maskPii && !isAnon ? maskPhone(m.phone) : m.phone || '—'}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                    <span className={privacy.compliant ? 'text-[var(--kcn-ok)] font-medium' : 'text-[var(--kcn-warn)] font-medium'}>
+                      {m.jurisdiction} · {privacy.compliant ? 'PIPA/PDP OK' : privacy.missingFlags.join(', ')}
+                    </span>
+                    <span className="font-mono text-[var(--kcn-text-subtle)] tabular-nums">
+                      ~{m.retentionUntil}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--kcn-border)] pt-3">
+                  <button
+                    type="button"
+                    aria-label={`${t.members.exportData} ${m.loginId}`}
+                    title={t.members.exportData}
+                    onClick={() => onExportMemberJson(m)}
+                    className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                  </button>
+
+                  {canManageMembers && !isAnon && (isAdmin || m.role !== 'admin') && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={`${t.members.resetPassword} ${m.loginId}`}
+                        title={t.members.resetPassword}
+                        onClick={async () => {
+                          const creds = await onResetPassword(m.id);
+                          if (creds) setIssuedCreds(creds);
+                        }}
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                      >
+                        <KeyRound className="w-4 h-4" aria-hidden="true" />
+                      </button>
+
+                      {confirmEraseId === m.id ? (
+                        <span className="inline-flex items-center gap-2 ml-auto">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onAnonymizeMember(m.id);
+                              setConfirmEraseId(null);
+                            }}
+                            className="rounded-lg border border-[var(--kcn-danger)] px-3 py-2 text-xs font-bold text-[var(--kcn-danger)] cursor-pointer"
+                          >
+                            확인
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmEraseId(null)}
+                            className="rounded-lg border border-[var(--kcn-border-strong)] px-3 py-2 text-xs text-[var(--kcn-text-muted)] cursor-pointer"
+                          >
+                            {t.common.cancel}
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`${t.members.anonymize} ${m.loginId}`}
+                          title={t.members.anonymize}
+                          onClick={() => setConfirmEraseId(m.id)}
+                          className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] text-[var(--kcn-danger)] hover:border-[var(--kcn-danger)] transition-colors cursor-pointer"
+                        >
+                          <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+
+      {/* High-Density Member Roster Table (Desktop >= md) */}
+      <div className="hidden md:block rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] overflow-x-auto">
+        <table className="w-full text-left border-collapse text-sm sm:text-[15px]">
+          <thead>
+            <tr className="border-b border-[var(--kcn-border)] text-sm text-[var(--kcn-text-muted)]">
+              <th className="py-3.5 px-5 font-semibold">{t.members.colLoginId}</th>
+              <th className="py-3.5 px-5 font-semibold">{t.members.colName}</th>
+              <th className="py-3.5 px-5 font-semibold">{t.members.colBranch}</th>
+              <th className="py-3.5 px-5 font-semibold">{t.members.colContact}</th>
+              <th className="py-3.5 px-5 font-semibold">{t.members.colRole}</th>
+              <th className="py-3.5 px-5 font-semibold">{t.members.colCompliance}</th>
+              <th className="py-3.5 px-5 font-semibold text-right">{t.members.colActions}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[var(--kcn-border)]">
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="py-12 text-center text-base text-[var(--kcn-text-muted)]">
+                  <div className="space-y-2.5">
+                    <p>{isFiltering ? t.members.noSearchMatches : t.common.empty}</p>
+                    {isFiltering && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery('');
+                          setBranchFilter('all');
+                        }}
+                        className="text-sm font-semibold text-[var(--kcn-accent)] hover:underline cursor-pointer"
+                      >
+                        {t.members.resetFilters}
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ) : (
+              filtered.map((m) => {
+                const privacy = evaluateMemberPrivacyCompliance(m);
+                const isAnon = m.status === 'anonymized';
+                return (
+                  <tr key={m.id} className="hover:bg-[var(--kcn-surface-alt)] transition-colors">
+                    <td className="py-4 px-5 font-mono text-[13px] whitespace-nowrap tabular-nums">
+                      <div className="font-semibold text-[var(--kcn-text)]">{m.loginId}</div>
+                      <div className="text-xs text-[var(--kcn-text-subtle)] mt-0.5">
+                        {isAnon ? t.common.anonymized : t.common.active}
+                      </div>
+                    </td>
+                    <td className="py-4 px-5 whitespace-nowrap">
+                      <div className="font-semibold text-[var(--kcn-text)]">
+                        {maskPii && !isAnon ? maskName(m.fullName) : m.fullName}
+                      </div>
+                      <div className="text-[13px] text-[var(--kcn-text-muted)] mt-0.5">{m.title || '—'}</div>
+                    </td>
+                    <td className="py-4 px-5">
+                      <div className="text-sm font-medium text-[var(--kcn-text)]">
+                        <span className="font-mono text-[var(--kcn-text-muted)]">{m.branchCode}</span> · {m.branchName}
+                      </div>
+                      <div className="text-[13px] text-[var(--kcn-text-muted)] mt-0.5">{m.organization}</div>
+                    </td>
+                    <td className="py-4 px-5 font-mono text-[13px] whitespace-nowrap tabular-nums">
+                      <div className="text-[var(--kcn-text)]">{maskPii && !isAnon ? maskEmail(m.email) : m.email}</div>
+                      <div className="text-[var(--kcn-text-muted)] mt-0.5">
+                        {maskPii && !isAnon ? maskPhone(m.phone) : m.phone || '—'}
+                      </div>
+                    </td>
+                    <td className="py-4 px-5 text-sm font-medium whitespace-nowrap text-[var(--kcn-text)]">
+                      {roleLabel(m.role)}
+                    </td>
+                    <td className="py-4 px-5 text-[13px] whitespace-nowrap">
+                      <div className={privacy.compliant ? 'text-[var(--kcn-ok)] font-medium' : 'text-[var(--kcn-warn)] font-medium'}>
+                        {m.jurisdiction} · {privacy.compliant ? 'PIPA/PDP OK' : privacy.missingFlags.join(', ')}
+                      </div>
+                      <div className="text-xs font-mono text-[var(--kcn-text-subtle)] tabular-nums mt-0.5">
+                        ~{m.retentionUntil}
+                      </div>
+                    </td>
+                    <td className="py-4 px-5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label={`${t.members.exportData} ${m.loginId}`}
+                          title={t.members.exportData}
+                          onClick={() => onExportMemberJson(m)}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+
+                        {canManageMembers && !isAnon && (isAdmin || m.role !== 'admin') && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`${t.members.resetPassword} ${m.loginId}`}
+                              title={t.members.resetPassword}
+                              onClick={async () => {
+                                const creds = await onResetPassword(m.id);
+                                if (creds) setIssuedCreds(creds);
+                              }}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            {confirmEraseId === m.id ? (
+                              <span className="inline-flex items-center gap-1.5 pl-1">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onAnonymizeMember(m.id);
+                                    setConfirmEraseId(null);
+                                  }}
+                                  className="text-xs font-bold text-[var(--kcn-danger)] hover:underline cursor-pointer"
+                                >
+                                  확인
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmEraseId(null)}
+                                  className="text-xs text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer"
+                                >
+                                  {t.common.cancel}
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={`${t.members.anonymize} ${m.loginId}`}
+                                title={t.members.anonymize}
+                                onClick={() => setConfirmEraseId(m.id)}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] text-[var(--kcn-danger)] hover:border-[var(--kcn-danger)] transition-colors cursor-pointer"
+                              >
+                                <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Add Member & Issue Credentials Modal */}
+      {showCreateModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.members.modalTitle}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div className="w-full max-w-xl h-[min(660px,88vh)] flex flex-col overflow-hidden rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] text-[var(--kcn-text)] shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between border-b border-[var(--kcn-border)] px-5 sm:px-7 py-4">
+              <h2 className="text-xl font-bold tracking-tight">{t.members.modalTitle}</h2>
+              <button
+                type="button"
+                aria-label={t.common.close}
+                title={t.common.close}
+                onClick={() => setShowCreateModal(false)}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCreate} className="flex-1 min-h-0 flex flex-col">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-5 space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="m-fullname" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+                      {t.members.fullName} *
+                    </label>
+                    <input
+                      id="m-fullname"
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="홍길동 / Andi Wijaya"
+                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="m-title" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+                      {t.members.titleField}
+                    </label>
+                    <input
+                      id="m-title"
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="지부장 / Coordinator"
+                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="m-org" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+                      {t.members.organization} *
+                    </label>
+                    <input
+                      id="m-org"
+                      type="text"
+                      required
+                      value={organization}
+                      onChange={(e) => setOrganization(e.target.value)}
+                      placeholder="KCN Indonesia · Jakarta Center"
+                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <label htmlFor="m-branch" className="block text-sm font-semibold text-[var(--kcn-text)]">
+                        {t.members.branchCode}
+                      </label>
+                      <button
+                        type="button"
+                        aria-label={t.members.manageGroups}
+                        title={t.members.manageGroups}
+                        onClick={() => setShowGroupsModal(true)}
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-md border border-[var(--kcn-border)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors cursor-pointer"
+                      >
+                        <FolderCog className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <select
+                      id="m-branch"
+                      value={branchCode}
+                      onChange={(e) => handleGroupSelect(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)]"
+                    >
+                      {groups.map((g) => (
+                        <option key={g.code} value={g.code}>
+                          {g.code} — {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="m-role" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+                      {t.members.role}
+                    </label>
+                    <select
+                      id="m-role"
+                      value={role}
+                      onChange={(e) => setRole(e.target.value as MemberRole)}
+                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)]"
+                    >
+                      <option value="member">{t.members.roleMember}</option>
+                      {isAdmin && (
+                        <>
+                          <option value="author">{t.members.roleAuthor}</option>
+                          <option value="approver">{t.members.roleApprover}</option>
+                          <option value="admin">{t.members.roleAdmin}</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="m-email" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+                      {t.members.email} *
+                    </label>
+                    <input
+                      id="m-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="member@koreancenter.net"
+                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="m-phone" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+                      {t.members.phone}
+                    </label>
+                    <input
+                      id="m-phone"
+                      type="text"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+62-812-0000-0000"
+                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
+                    />
+                  </div>
+                </div>
+
+                {/* Privacy Consent Checkboxes (Korea PIPA & Indonesia UU PDP) */}
+                <div className="rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] p-4 space-y-2.5 text-sm text-[var(--kcn-text-muted)]">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={consentPipa}
+                      onChange={(e) => setConsentPipa(e.target.checked)}
+                      className="mt-1 accent-[var(--kcn-accent)]"
+                    />
+                    <span>{t.members.consentPipa}</span>
+                  </label>
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={consentUuPdp}
+                      onChange={(e) => setConsentUuPdp(e.target.checked)}
+                      className="mt-1 accent-[var(--kcn-accent)]"
+                    />
+                    <span>{t.members.consentUuPdp}</span>
+                  </label>
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={consentCrossBorder}
+                      onChange={(e) => setConsentCrossBorder(e.target.checked)}
+                      className="mt-1 accent-[var(--kcn-accent)]"
+                    />
+                    <span>{t.members.consentCrossBorder}</span>
+                  </label>
+                </div>
+
+                {formError && (
+                  <p role="alert" className="text-sm font-medium text-[var(--kcn-danger)]">
+                    {formError}
+                  </p>
+                )}
+              </div>
+
+              <div className="shrink-0 border-t border-[var(--kcn-border)] px-5 sm:px-7 py-4 flex items-center justify-end gap-3 bg-[var(--kcn-surface)]">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="rounded-lg border border-[var(--kcn-border-strong)] px-4 py-2.5 text-sm font-medium text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer"
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-lg bg-[var(--kcn-accent)] px-5 py-2.5 text-sm font-bold text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 cursor-pointer"
+                >
+                  {submitting ? t.common.loading : t.members.addMember}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Member Groups Management Modal */}
+      {showGroupsModal && canManageMembers && (
+        <MemberGroupsModal
+          t={t}
+          groups={groups}
+          members={members}
+          onSaveGroup={onSaveGroup}
+          onDeleteGroup={onDeleteGroup}
+          onClose={() => setShowGroupsModal(false)}
+        />
+      )}
+    </div>
+  );
+};

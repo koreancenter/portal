@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import DOMPurify from 'dompurify';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { DEFAULT_DOCUMENT_DESIGN } from '../data/seedData';
+import { TRANSLATIONS } from '../i18n/translations';
+import type { ApprovalStep, Locale } from '../types';
+import { OfficialDocPaper } from './OfficialDocPaper';
+
+// The Node test environment has no DOM; these fixtures contain only trusted HTML.
+Object.assign(DOMPurify, {
+  addHook: () => {},
+  sanitize: (html: string) => html,
+});
+
+const steps: ApprovalStep[] = [
+  { order: 1, roleLabel: '검토', approverId: '1', approverName: '홍길동', status: 'approved', actedAt: '2026-03-02' },
+  { order: 2, roleLabel: '결재', approverId: '2', approverName: '김철수', status: 'rejected' },
+  { order: 3, roleLabel: '확인', approverId: '3', approverName: '박영희', status: 'pending' },
+];
+
+const props = {
+  docNumber: 'KCN-HQ-2026-0001',
+  title: '원래 제목',
+  senderName: '담당자',
+  senderOrg: '원래 기관',
+  recipientName: '수신자',
+  recipientOrg: '수신 기관',
+  ccLine: '참조 기관',
+  issuedAt: '2026-03-02',
+  securityLevel: 'confidential' as const,
+  bodyHtml: '<p>원래 <strong>본문</strong></p>',
+  design: { ...DEFAULT_DOCUMENT_DESIGN },
+  approvalSteps: steps,
+  documentStatus: 'approved' as const,
+  verificationToken: 'test-token',
+};
+
+test('document previews localize fixed labels without changing authored content or identifiers', () => {
+  const original = structuredClone(props);
+  const expected: Record<Locale, string[]> = {
+    ko: ['문서번호', '대외비 · CONFIDENTIAL', '원본 진위확인 QR', '승인', '반려', '대기'],
+    en: ['Document No.', 'CONFIDENTIAL', 'Original verification QR', 'Approved', 'Rejected', 'Pending'],
+    id: ['Nomor surat', 'RAHASIA', 'QR verifikasi dokumen asli', 'Disetujui', 'Ditolak', 'Menunggu'],
+  };
+  for (const locale of ['ko', 'en', 'id'] as const) {
+    const markup = renderToStaticMarkup(<OfficialDocPaper {...props} paper={TRANSLATIONS[locale].paper} />);
+    for (const label of expected[locale]) assert.ok(markup.includes(label), `${locale}: ${label}`);
+    for (const value of [props.docNumber, props.title, props.senderName, props.recipientOrg, props.bodyHtml]) {
+      assert.ok(markup.includes(value), `${locale}: ${value}`);
+    }
+  }
+  assert.deepEqual(props, original);
+});
+
+test('PDF capture defaults to the Korean document labels regardless of preview language', () => {
+  const capture = renderToStaticMarkup(<OfficialDocPaper {...props} />);
+  const korean = renderToStaticMarkup(<OfficialDocPaper {...props} paper={TRANSLATIONS.ko.paper} />);
+  const english = renderToStaticMarkup(<OfficialDocPaper {...props} paper={TRANSLATIONS.en.paper} />);
+  assert.equal(capture, korean);
+  assert.notEqual(capture, english);
+});
+
+test('diplomatic letterheads localize security and approval statuses', () => {
+  const design = { ...props.design, headerStyle: 'diplomatic' as const };
+  const markup = renderToStaticMarkup(<OfficialDocPaper {...props} design={design} paper={TRANSLATIONS.id.paper} />);
+  assert.ok(markup.includes('RAHASIA'));
+  assert.ok(markup.includes('Disetujui'));
+  assert.ok(markup.includes('Ditolak'));
+  assert.ok(markup.includes('Menunggu'));
+});

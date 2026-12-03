@@ -1,0 +1,305 @@
+import type {
+  AttachmentRef,
+  AuthUser,
+  DesignAsset,
+  DesignAssetCategory,
+  DesignLibrary,
+  DesignSectionPreset,
+  DispatchRecord,
+  DocumentDesign,
+  DocumentTemplate,
+  Member,
+  MemberGroup,
+  MemberRole,
+  Locale,
+  OfficialDocument,
+  PrivacyAuditEntry,
+  ShareLinkPayload,
+} from '../types';
+
+// Bearer token held strictly in JS memory (zero cookies, zero localStorage/sessionStorage tokens)
+let inMemoryToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryToken = token;
+}
+
+async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (inMemoryToken) {
+    headers['Authorization'] = `Bearer ${inMemoryToken}`;
+  }
+
+  const res = await fetch(path, {
+    ...options,
+    headers,
+    credentials: 'omit', // Strictly zero cookies
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+  const data = isJson ? await res.json().catch(() => null) : await res.json().catch(() => null);
+  if (!res.ok) {
+    const message =
+      (data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : '') || `Request failed (${res.status})`;
+    const err = new Error(message) as Error & { status?: number; payload?: unknown };
+    err.status = res.status;
+    err.payload = data;
+    throw err;
+  }
+  if (data === null) {
+    throw new Error('Invalid JSON response from server.');
+  }
+  return data as T;
+}
+
+export const apiClient = {
+  getAuthStatus() {
+    return apiFetch<{ initialized: boolean; adminLoginId: string; runtime: string }>('/api/auth/status');
+  },
+  bootstrapAdmin(password: string) {
+    return apiFetch<{ token: string; user: AuthUser }>('/api/auth/bootstrap', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+  },
+  login(loginId: string, password: string) {
+    return apiFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ loginId, password }),
+    });
+  },
+  changePassword(currentPassword: string, newPassword: string) {
+    return apiFetch<{ ok: boolean; token: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  },
+  forgotPassword(loginId: string, email: string) {
+    return apiFetch<{ ok: boolean; expiresInMinutes: number }>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ loginId, email }),
+    });
+  },
+  resetPassword(token: string, newPassword: string) {
+    return apiFetch<{ ok: boolean; loginId: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, newPassword }),
+    });
+  },
+  getBootstrapData() {
+    return apiFetch<{
+      groups?: MemberGroup[];
+      members: Member[];
+      documents: OfficialDocument[];
+      templates: DocumentTemplate[];
+      designLibrary?: DesignLibrary;
+      auditLogs: PrivacyAuditEntry[];
+    }>('/api/bootstrap');
+  },
+  saveGroup(payload: { code: string; name: string }) {
+    return apiFetch<{ groups: MemberGroup[]; group: MemberGroup }>('/api/groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteGroup(code: string) {
+    return apiFetch<{ groups: MemberGroup[] }>(`/api/groups/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+    });
+  },
+  createMember(payload: {
+    loginId?: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    organization: string;
+    branchCode: string;
+    branchName: string;
+    title: string;
+    role: MemberRole;
+    jurisdiction: 'KR' | 'ID' | 'GLOBAL';
+    consentPipa: boolean;
+    consentUuPdp: boolean;
+    consentCrossBorder: boolean;
+  }) {
+    return apiFetch<{
+      member: Member;
+      issuedCredentials: { loginId: string; temporaryPassword: string };
+    }>('/api/members', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  resetMemberPassword(memberId: string) {
+    return apiFetch<{
+      issuedCredentials: { loginId: string; temporaryPassword: string };
+    }>(`/api/members/${encodeURIComponent(memberId)}/reset-password`, {
+      method: 'POST',
+    });
+  },
+  anonymizeMember(memberId: string) {
+    return apiFetch<{ member: Member }>(`/api/members/${encodeURIComponent(memberId)}/anonymize`, {
+      method: 'POST',
+    });
+  },
+  recordPrivacyAudit(action: 'pii_unmasked' | 'data_exported', targetId: string, detail: string) {
+    return apiFetch<{ auditLogs: PrivacyAuditEntry[] }>('/api/privacy/audit', {
+      method: 'POST',
+      body: JSON.stringify({ action, targetId, detail }),
+    });
+  },
+  saveDocument(doc: Partial<OfficialDocument>) {
+    return apiFetch<{ document: OfficialDocument }>('/api/documents', {
+      method: 'POST',
+      body: JSON.stringify(doc),
+    });
+  },
+  translateDocument(input: { title: string; htmlContent: string; sourceLang: Locale; targetLang: Locale }) {
+    return apiFetch<{ translatedTitle: string; translatedHtml: string; mock: boolean }>('/api/translate', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  revertDocumentVersion(docId: string, versionId: string) {
+    return apiFetch<{ document: OfficialDocument }>(
+      `/api/documents/${encodeURIComponent(docId)}/versions/${encodeURIComponent(versionId)}/revert`,
+      { method: 'POST' }
+    );
+  },
+  bulkDocumentsAction(ids: string[], action: 'archive' | 'delete') {
+    return apiFetch<{
+      documents: OfficialDocument[];
+      affectedIds: string[];
+      auditLogs: PrivacyAuditEntry[];
+    }>('/api/documents/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ ids, action }),
+    });
+  },
+  actOnApproval(docId: string, decision: 'approved' | 'rejected', comment: string) {
+    return apiFetch<{ document: OfficialDocument }>(`/api/documents/${encodeURIComponent(docId)}/approval`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, comment }),
+    });
+  },
+  dispatchDocument(
+    docId: string,
+    payload:
+      | { channel: 'email'; target: string; pdfBase64?: string; pdfSha256?: string }
+      | { channel: 'portal'; target: string }
+      | { channel: 'share_link'; passcode?: string; expireDays: number; disableDownload: boolean }
+  ) {
+    return apiFetch<{
+      document: OfficialDocument;
+      dispatch: DispatchRecord;
+      officialPdfUrl?: string;
+      deliveryMode?: 'resend' | 'simulated';
+    }>(`/api/documents/${encodeURIComponent(docId)}/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  async downloadOfficialPdf(docId: string): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    if (inMemoryToken) {
+      headers['Authorization'] = `Bearer ${inMemoryToken}`;
+    }
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/official-pdf`, {
+      method: 'GET',
+      headers,
+      credentials: 'omit',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      const message =
+        (data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+          ? (data as { error: string }).error
+          : '') || `Failed to download official PDF (${res.status})`;
+      throw new Error(message);
+    }
+    return res.blob();
+  },
+  async downloadSharedOfficialPdf(token: string, passcode?: string): Promise<Blob> {
+    const res = await fetch(`/api/share/${encodeURIComponent(token)}/pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode }),
+      credentials: 'omit',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      const message =
+        (data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+          ? (data as { error: string }).error
+          : '') || `Failed to download archived PDF (${res.status})`;
+      throw new Error(message);
+    }
+    return res.blob();
+  },
+  saveTemplate(tpl: Omit<DocumentTemplate, 'id' | 'createdAt'>) {
+    return apiFetch<{ template: DocumentTemplate }>('/api/templates', {
+      method: 'POST',
+      body: JSON.stringify(tpl),
+    });
+  },
+  deleteTemplate(id: string) {
+    return apiFetch<{ ok: boolean }>(`/api/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  uploadAttachment(fileName: string, contentType: string, dataBase64: string) {
+    return apiFetch<AttachmentRef>('/api/r2/upload', {
+      method: 'POST',
+      body: JSON.stringify({ fileName, contentType, dataBase64 }),
+    });
+  },
+  saveDesignPreset(
+    payload: Partial<DesignSectionPreset> & { type: 'header' | 'footer'; name: string; html: string }
+  ) {
+    return apiFetch<{ preset: DesignSectionPreset; designLibrary: DesignLibrary }>('/api/design/presets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteDesignPreset(id: string) {
+    return apiFetch<{ designLibrary: DesignLibrary }>(`/api/design/presets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  uploadDesignAsset(payload: {
+    name: string;
+    category: DesignAssetCategory;
+    dataUrl: string;
+    mimeType: string;
+    width?: number;
+    height?: number;
+  }) {
+    return apiFetch<{ asset: DesignAsset; designLibrary: DesignLibrary }>('/api/design/assets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteDesignAsset(id: string) {
+    return apiFetch<{ designLibrary: DesignLibrary }>(`/api/design/assets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  saveDefaultDesign(design: DocumentDesign) {
+    return apiFetch<{ designLibrary: DesignLibrary }>('/api/design/defaults', {
+      method: 'POST',
+      body: JSON.stringify({ design }),
+    });
+  },
+  accessShareLink(token: string, passcode?: string) {
+    return apiFetch<ShareLinkPayload>(`/api/share/${encodeURIComponent(token)}/access`, {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    });
+  },
+};

@@ -1,0 +1,2168 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import dotenv from 'dotenv';
+import { createServer as createViteServer } from 'vite';
+import {
+  DEFAULT_DESIGN_LIBRARY,
+  DEFAULT_DOCUMENT_DESIGN,
+  DEFAULT_MEMBER_GROUPS,
+  SEED_AUDIT_LOGS,
+  SEED_DOCUMENTS,
+  SEED_FOOTER_PRESETS,
+  SEED_HEADER_PRESETS,
+  SEED_MEMBERS,
+  SEED_TEMPLATES,
+} from './src/data/seedData';
+import type {
+  AuthUser,
+  DesignAsset,
+  DesignLibrary,
+  DesignLogoPosition,
+  DesignSectionPreset,
+  DocumentDesign,
+  DocumentTemplate,
+  Member,
+  MemberGroup,
+  MemberRole,
+  OfficialDocument,
+  PrivacyAuditEntry,
+} from './src/types';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_DESIGN_ASSET_DATA_URL_LENGTH,
+  isSafeDesignImageUrl,
+  normalizeAssetCategory,
+  sanitizeDocumentDesign,
+} from './src/utils/designAssets';
+import {
+  canDownloadR2Attachment,
+  resolveSafeAppOrigin,
+  sanitizeSubmittedApprovalSteps,
+} from './src/utils/security';
+import {
+  applyApprovalDecision,
+  extractVerificationToken,
+  isDocumentDispatchable,
+  isDocumentEditable,
+} from './src/utils/approval';
+import { applyBulkDocumentAction } from './src/utils/docBulk';
+import { generateOfficialDocNumber, normalizeTags } from './src/utils/docNumber';
+import { getDocumentLanguages, isDocumentLanguage, languagesForSave } from './src/utils/documentLanguages';
+import {
+  computeVersionDiff,
+  createVersionSnapshot,
+  revertDocumentToVersion,
+} from './src/utils/docVersions';
+import {
+  MAX_OFFICIAL_PDF_BASE64_LENGTH,
+  MAX_OFFICIAL_PDF_BYTES,
+  buildOfficialPdfKey,
+  buildOfficialTransmittalEmailHtml,
+  extractOfficialPdfArchive,
+  isValidPdfBytes,
+  isValidSha256Hex,
+  sanitizePdfPathSegment,
+} from './src/utils/officialPdf';
+import {
+  PASSWORD_RESET_TTL_MINUTES,
+  buildPasswordResetEmailHtml,
+  validateNewPassword,
+} from './src/utils/password';
+import { anonymizeMemberRecord, generateMemberLoginId, maskEmail, maskPhone } from './src/utils/privacy';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT) || 3000;
+const ADMIN_LOGIN_ID = (process.env.ADMIN_LOGIN_ID || 'kcn-admin').trim();
+const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+const DATA_DIR = path.resolve(process.cwd(), '.kcn_data');
+const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
+const R2_DIR = path.resolve(DATA_DIR, 'r2');
+
+interface ShareLinkRecord {
+  token: string;
+  documentId: string;
+  passcodeHash?: string;
+  disableDownload: boolean;
+  expiresAt: string;
+  createdBy: string;
+  createdAt: string;
+  viewsCount: number;
+}
+
+interface PasswordResetTokenRecord {
+  tokenHash: string;
+  memberId: string;
+  loginId: string;
+  expiresAt: string;
+  createdAt: string;
+  usedAt?: string;
+}
+
+interface ServerStore {
+  adminPasswordHash: string | null;
+  adminSessionVersion: number;
+  memberCredentials: Record<string, string>; // loginId -> scrypt hash
+  memberSessionVersions: Record<string, number>;
+  memberMustChangePassword: Record<string, boolean>;
+  groups: MemberGroup[];
+  members: Member[];
+  documents: OfficialDocument[];
+  templates: DocumentTemplate[];
+  designLibrary: DesignLibrary;
+  shareLinks: Record<string, ShareLinkRecord>;
+  passwordResetTokens: Record<string, PasswordResetTokenRecord>; // sha256(token) -> record
+  auditLogs: PrivacyAuditEntry[];
+}
+
+interface AuthSession extends AuthUser {
+  sessionVersion: number;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  const actualBuf = crypto.scryptSync(password, salt, 64);
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function generateStrongPassword(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+  const bytes = crypto.randomBytes(14);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function signSessionToken(user: AuthUser, sessionVersion: number): string {
+  const payload = Buffer.from(
+    JSON.stringify({ ...user, sessionVersion, exp: Date.now() + 1000 * 60 * 60 * 12 }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token: string): AuthSession | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as AuthUser & {
+      exp?: number;
+      sessionVersion?: number;
+    };
+    if (
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now() ||
+      !Number.isSafeInteger(parsed.sessionVersion) ||
+      parsed.sessionVersion! < 0
+    ) return null;
+    return {
+      id: parsed.id,
+      loginId: parsed.loginId,
+      fullName: parsed.fullName,
+      role: parsed.role,
+      branchCode: parsed.branchCode,
+      branchName: parsed.branchName,
+      ...(typeof parsed.passwordManagedByEnv === 'boolean'
+        ? { passwordManagedByEnv: parsed.passwordManagedByEnv }
+        : {}),
+      ...(typeof parsed.mustChangePassword === 'boolean'
+        ? { mustChangePassword: parsed.mustChangePassword }
+        : {}),
+      sessionVersion: parsed.sessionVersion!,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function ensureStorageDirs(): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(R2_DIR, { recursive: true });
+}
+
+function loadStore(): ServerStore {
+  ensureStorageDirs();
+  if (fs.existsSync(STORE_PATH)) {
+    try {
+      const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as ServerStore;
+      if (Array.isArray(parsed.members) && Array.isArray(parsed.documents)) {
+        let migrated = false;
+        const seedById = new Map(SEED_DOCUMENTS.map((d) => [d.id, d]));
+        parsed.documents = parsed.documents.map((doc) => {
+          let nextDoc = doc;
+          const seeded = seedById.get(doc.id);
+          if (!Array.isArray(nextDoc.tags)) {
+            migrated = true;
+            nextDoc = {
+              ...nextDoc,
+              tags: seeded?.tags ? [...seeded.tags] : [],
+            };
+          }
+          if (!Array.isArray(nextDoc.versions) || nextDoc.versions.length === 0) {
+            migrated = true;
+            if (seeded && seeded.updatedAt === nextDoc.updatedAt && seeded.versions?.length) {
+              nextDoc = { ...nextDoc, versions: structuredClone(seeded.versions) };
+            } else {
+              nextDoc = {
+                ...nextDoc,
+                versions: [
+                  createVersionSnapshot(nextDoc, {
+                    savedBy: nextDoc.createdBy,
+                    savedAt: nextDoc.updatedAt,
+                    changeSummary: 'Initial draft',
+                    versionNumber: 1,
+                  }),
+                ],
+              };
+            }
+          }
+          return nextDoc;
+        });
+        if (!Array.isArray(parsed.groups) || parsed.groups.length === 0) {
+          migrated = true;
+          parsed.groups = structuredClone(DEFAULT_MEMBER_GROUPS);
+        }
+        if (!parsed.passwordResetTokens || typeof parsed.passwordResetTokens !== 'object') {
+          migrated = true;
+          parsed.passwordResetTokens = {};
+        }
+        if (!Number.isSafeInteger(parsed.adminSessionVersion) || parsed.adminSessionVersion < 0) {
+          migrated = true;
+          parsed.adminSessionVersion = 0;
+        }
+        if (!parsed.memberSessionVersions || typeof parsed.memberSessionVersions !== 'object') {
+          migrated = true;
+          parsed.memberSessionVersions = {};
+        }
+        if (!parsed.memberMustChangePassword || typeof parsed.memberMustChangePassword !== 'object') {
+          migrated = true;
+          parsed.memberMustChangePassword = {};
+        }
+        if (!parsed.designLibrary || typeof parsed.designLibrary !== 'object') {
+          migrated = true;
+          parsed.designLibrary = structuredClone(DEFAULT_DESIGN_LIBRARY);
+        } else {
+          if (!Array.isArray(parsed.designLibrary.headerPresets) || parsed.designLibrary.headerPresets.length === 0) {
+            migrated = true;
+            parsed.designLibrary.headerPresets = structuredClone(SEED_HEADER_PRESETS);
+          }
+          if (!Array.isArray(parsed.designLibrary.footerPresets) || parsed.designLibrary.footerPresets.length === 0) {
+            migrated = true;
+            parsed.designLibrary.footerPresets = structuredClone(SEED_FOOTER_PRESETS);
+          }
+          if (!Array.isArray(parsed.designLibrary.assets)) {
+            migrated = true;
+            parsed.designLibrary.assets = [];
+          }
+          if (!parsed.designLibrary.defaultDesign) {
+            migrated = true;
+            parsed.designLibrary.defaultDesign = structuredClone(DEFAULT_DOCUMENT_DESIGN);
+          }
+        }
+        if (migrated) saveStore(parsed);
+        return parsed;
+      }
+    } catch {
+      // Fall through to clean seeded state if file is unreadable
+    }
+  }
+  const initial: ServerStore = {
+    adminPasswordHash: null,
+    adminSessionVersion: 0,
+    memberCredentials: {},
+    memberSessionVersions: {},
+    memberMustChangePassword: {},
+    groups: structuredClone(DEFAULT_MEMBER_GROUPS),
+    members: structuredClone(SEED_MEMBERS),
+    documents: structuredClone(SEED_DOCUMENTS),
+    templates: structuredClone(SEED_TEMPLATES),
+    designLibrary: structuredClone(DEFAULT_DESIGN_LIBRARY),
+    shareLinks: {},
+    passwordResetTokens: {},
+    auditLogs: structuredClone(SEED_AUDIT_LOGS),
+  };
+  saveStore(initial);
+  return initial;
+}
+
+function saveStore(store: ServerStore): void {
+  ensureStorageDirs();
+  fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function addAudit(store: ServerStore, entry: Omit<PrivacyAuditEntry, 'id' | 'timestamp'>): void {
+  store.auditLogs.unshift({
+    ...entry,
+    id: `aud-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+  });
+  if (store.auditLogs.length > 250) {
+    store.auditLogs = store.auditLogs.slice(0, 250);
+  }
+}
+
+interface AuthedRequest extends Request {
+  authUser?: AuthSession;
+}
+
+function requireAuth(store: ServerStore): (req: AuthedRequest, res: Response, next: NextFunction) => void {
+  return (req, res, next) => {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const user = token ? verifySessionToken(token) : null;
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (user.id === 'admin-root') {
+      if (user.sessionVersion !== store.adminSessionVersion) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+    } else {
+      const member = store.members.find((m) => m.id === user.id && m.status === 'active');
+      if (
+        !member ||
+        member.loginId !== user.loginId ||
+        member.role !== user.role ||
+        user.sessionVersion !== (store.memberSessionVersions[member.id] ?? 0) ||
+        user.mustChangePassword !== (store.memberMustChangePassword[member.id] ?? false)
+      ) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (user.mustChangePassword && req.path !== '/api/auth/change-password') {
+        res.status(403).json({ error: 'You must change your temporary password before continuing.' });
+        return;
+      }
+    }
+    req.authUser = user;
+    next();
+  };
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (req.authUser?.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator privileges required.' });
+    return;
+  }
+  next();
+}
+
+function canManageMembers(user: AuthUser): boolean {
+  return user.role === 'admin' || user.role === 'author';
+}
+
+function requireMemberManager(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser || !canManageMembers(req.authUser)) {
+    res.status(403).json({ error: 'Member management privileges required.' });
+    return;
+  }
+  next();
+}
+
+// Sliding-window in-memory rate limiter for auth & passcode routes
+const rateBuckets = new Map<string, number[]>();
+function isRateLimited(bucketKey: string, maxAttempts: number, windowMs: number): boolean {
+  const now = Date.now();
+  const recent = (rateBuckets.get(bucketKey) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= maxAttempts) {
+    rateBuckets.set(bucketKey, recent);
+    return true;
+  }
+  recent.push(now);
+  rateBuckets.set(bucketKey, recent);
+  if (rateBuckets.size > 5000) {
+    for (const [k, list] of rateBuckets) {
+      if (list.every((ts) => now - ts >= windowMs)) rateBuckets.delete(k);
+    }
+  }
+  return false;
+}
+
+function getClientIp(req: Request): string {
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function canAccessDocument(doc: OfficialDocument, user: AuthUser): boolean {
+  if (user.role === 'admin') return true;
+  if (doc.createdBy === user.loginId) return true;
+  if (doc.approvalSteps.some((s) => s.approverId === user.id)) return true;
+  if (doc.recipientMemberIds?.includes(user.id)) return true;
+  return doc.securityLevel === 'public' || doc.securityLevel === 'internal';
+}
+
+function canWriteDocuments(user: AuthUser): boolean {
+  return user.role === 'admin' || user.role === 'approver' || user.role === 'author';
+}
+
+function canMutateDocument(doc: OfficialDocument, user: AuthUser): boolean {
+  if (!canWriteDocuments(user)) return false;
+  return user.role === 'admin' || doc.createdBy === user.loginId;
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.disable('x-powered-by');
+  if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET?.trim()) {
+    throw new Error('SESSION_SECRET must be configured in production.');
+  }
+  const store = loadStore();
+
+  app.use(express.json({ limit: '10mb' }));
+
+  // Global baseline security headers (iframe-safe; no X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
+      );
+    }
+    next();
+  });
+
+  // Strict No-Cookie & Cache safety headers for API responses
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, runtime: 'local-d1-r2-compatible', cookies: false });
+  });
+
+  // Auth status (checks process.env.ADMIN_PASSCODE or claimed bootstrap hash)
+  app.get('/api/auth/status', (_req, res) => {
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    const initialized = Boolean(envPasscode || store.adminPasswordHash);
+    res.json({
+      initialized,
+      adminLoginId: ADMIN_LOGIN_ID,
+      runtime: 'Cloudflare Pages · D1 + R2 Compatible',
+    });
+  });
+
+  // One-time first-run admin bootstrap (locks itself permanently once claimed or env is set)
+  app.post('/api/auth/bootstrap', (req, res) => {
+    if (isRateLimited(`bootstrap:${getClientIp(req)}`, 10, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many attempts. Please try again shortly.' });
+      return;
+    }
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    if (envPasscode || store.adminPasswordHash) {
+      res.status(409).json({ error: 'Administrator account is already initialized.' });
+      return;
+    }
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+    store.adminPasswordHash = hashPassword(password);
+    saveStore(store);
+
+    const user: AuthUser = {
+      id: 'admin-root',
+      loginId: ADMIN_LOGIN_ID,
+      fullName: '한국센터 중앙관리자',
+      role: 'admin',
+      branchCode: 'HQ',
+      branchName: '서울 본부',
+    };
+    res.json({ token: signSessionToken(user, store.adminSessionVersion), user });
+  });
+
+  // Sign in (Admin or Admin-Issued Member — no public signup)
+  app.post('/api/auth/login', (req, res) => {
+    const loginId = typeof req.body?.loginId === 'string' ? req.body.loginId.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (password.length > 128) {
+      res.status(400).json({ error: 'Invalid credentials.' });
+      return;
+    }
+    if (isRateLimited(`login:${getClientIp(req)}:${loginId.toLowerCase()}`, 15, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes.' });
+      return;
+    }
+    if (!loginId || !password) {
+      res.status(400).json({ error: 'Login ID and password are required.' });
+      return;
+    }
+
+    if (loginId === ADMIN_LOGIN_ID) {
+      const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+      let valid = false;
+      if (envPasscode) {
+        const a = Buffer.from(password, 'utf8');
+        const b = Buffer.from(envPasscode, 'utf8');
+        valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+      } else if (store.adminPasswordHash) {
+        valid = verifyPassword(password, store.adminPasswordHash);
+      }
+      if (!valid) {
+        res.status(401).json({ error: 'Invalid credentials.' });
+        return;
+      }
+      const user: AuthUser = {
+        id: 'admin-root',
+        loginId: ADMIN_LOGIN_ID,
+        fullName: '한국센터 중앙관리자',
+        role: 'admin',
+        branchCode: 'HQ',
+        branchName: '서울 본부',
+        passwordManagedByEnv: Boolean(envPasscode),
+      };
+      res.json({ token: signSessionToken(user, store.adminSessionVersion), user });
+      return;
+    }
+
+    const member = store.members.find((m) => m.loginId === loginId && m.status === 'active');
+    const hash = store.memberCredentials[loginId];
+    if (!member || !hash || !verifyPassword(password, hash)) {
+      res.status(401).json({ error: 'Invalid credentials.' });
+      return;
+    }
+    const user: AuthUser = {
+      id: member.id,
+      loginId: member.loginId,
+      fullName: member.fullName,
+      role: member.role,
+      branchCode: member.branchCode,
+      branchName: member.branchName,
+      mustChangePassword: store.memberMustChangePassword[member.id] ?? false,
+    };
+    res.json({ token: signSessionToken(user, store.memberSessionVersions[member.id] ?? 0), user });
+  });
+
+  // Request password reset (Public — strictly non-enumerating, stores SHA-256 hash only)
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    const clientIp = getClientIp(req);
+    const loginId = typeof req.body?.loginId === 'string' ? req.body.loginId.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+
+    if (
+      isRateLimited(`forgot-ip:${clientIp}`, 10, 15 * 60 * 1000) ||
+      isRateLimited(`forgot-acct:${clientIp}:${loginId.toLowerCase()}`, 5, 15 * 60 * 1000)
+    ) {
+      res.status(429).json({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
+      return;
+    }
+
+    if (!loginId || loginId.length > 64 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
+      res.status(400).json({ error: '유효한 로그인 아이디와 등록된 이메일 주소를 입력해 주세요.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    // Prune expired reset tokens
+    for (const [k, rec] of Object.entries(store.passwordResetTokens)) {
+      if (new Date(rec.expiresAt).getTime() <= nowMs || rec.usedAt) {
+        delete store.passwordResetTokens[k];
+      }
+    }
+
+    const member = store.members.find(
+      (m) =>
+        m.status === 'active' &&
+        m.loginId.toLowerCase() === loginId.toLowerCase() &&
+        m.email.trim().toLowerCase() === email
+    );
+
+    if (member) {
+      // Invalidate any prior unused tokens for this member
+      for (const [k, rec] of Object.entries(store.passwordResetTokens)) {
+        if (rec.memberId === member.id) {
+          delete store.passwordResetTokens[k];
+        }
+      }
+
+      const rawToken = crypto.randomBytes(24).toString('base64url');
+      const tokenHash = sha256Hex(rawToken);
+      const expiresAt = new Date(nowMs + PASSWORD_RESET_TTL_MINUTES * 60 * 1000).toISOString();
+
+      store.passwordResetTokens[tokenHash] = {
+        tokenHash,
+        memberId: member.id,
+        loginId: member.loginId,
+        expiresAt,
+        createdAt: nowIso,
+      };
+
+      addAudit(store, {
+        actorLoginId: member.loginId,
+        action: 'password_reset_requested',
+        targetId: member.id,
+        detail: `Password reset requested for ${member.loginId}`,
+        jurisdiction: member.jurisdiction,
+      });
+      saveStore(store);
+
+      const resendApiKey = process.env.RESEND_API_KEY?.trim();
+      if (resendApiKey) {
+        const mailFrom = process.env.MAIL_FROM?.trim() || 'KCN Secretariat <official@koreancenter.net>';
+        const requestOrigin = `${req.protocol}://${req.get('host')}`;
+        const appOrigin = resolveSafeAppOrigin(process.env.APP_URL, requestOrigin);
+        const resetUrl = `${appOrigin}/#/reset-password/${encodeURIComponent(rawToken)}`;
+        const html = buildPasswordResetEmailHtml({
+          fullName: member.fullName,
+          loginId: member.loginId,
+          resetUrl,
+          resetToken: rawToken,
+          expiresMinutes: PASSWORD_RESET_TTL_MINUTES,
+        });
+        try {
+          await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: mailFrom,
+              to: [member.email],
+              subject: '[KCN Portal] 비밀번호 재설정 안내 / Password Reset',
+              html,
+            }),
+          });
+        } catch {
+          // Do not expose mail transport details or account existence to unauthenticated callers
+        }
+      }
+    }
+
+    res.json({ ok: true, expiresInMinutes: PASSWORD_RESET_TTL_MINUTES });
+  });
+
+  // Complete password reset using single-use token (Public)
+  app.post('/api/auth/reset-password', (req, res) => {
+    const clientIp = getClientIp(req);
+    if (isRateLimited(`reset-pw:${clientIp}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: '시도 횟수가 초과되었습니다. 잠시 후 다시 시도해 주세요.' });
+      return;
+    }
+
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!token || !/^[A-Za-z0-9_-]{16,128}$/.test(token)) {
+      res.status(400).json({ error: '유효하지 않거나 만료된 비밀번호 재설정 코드입니다.' });
+      return;
+    }
+
+    const validation = validateNewPassword(newPassword);
+    if (!validation.ok) {
+      res.status(400).json({
+        error:
+          validation.code === 'max_length'
+            ? '비밀번호는 최대 128자까지 설정할 수 있습니다.'
+            : '비밀번호는 8자 이상이어야 합니다.',
+      });
+      return;
+    }
+
+    const tokenHash = sha256Hex(token);
+    const record = store.passwordResetTokens[tokenHash];
+    const nowMs = Date.now();
+    if (!record || record.usedAt || new Date(record.expiresAt).getTime() <= nowMs) {
+      res.status(400).json({ error: '유효하지 않거나 만료된 비밀번호 재설정 코드입니다.' });
+      return;
+    }
+
+    const member = store.members.find((m) => m.id === record.memberId && m.status === 'active');
+    if (!member) {
+      delete store.passwordResetTokens[tokenHash];
+      saveStore(store);
+      res.status(400).json({ error: '유효하지 않거나 만료된 비밀번호 재설정 코드입니다.' });
+      return;
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    store.memberCredentials[member.loginId] = hashPassword(newPassword);
+    store.memberSessionVersions[member.id] = (store.memberSessionVersions[member.id] ?? 0) + 1;
+    store.memberMustChangePassword[member.id] = false;
+    member.updatedAt = nowIso;
+
+    // Atomically revoke this token and any other pending reset tokens for this member
+    for (const [k, rec] of Object.entries(store.passwordResetTokens)) {
+      if (rec.memberId === member.id || k === tokenHash) {
+        delete store.passwordResetTokens[k];
+      }
+    }
+
+    addAudit(store, {
+      actorLoginId: member.loginId,
+      action: 'password_reset_completed',
+      targetId: member.id,
+      detail: `Password reset completed via recovery token for ${member.loginId}`,
+      jurisdiction: member.jurisdiction,
+    });
+    saveStore(store);
+
+    res.json({ ok: true, loginId: member.loginId });
+  });
+
+  // Change own password (Authenticated — verifies current password)
+  app.post('/api/auth/change-password', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (isRateLimited(`change-pw:${getClientIp(req)}:${user.loginId.toLowerCase()}`, 10, 5 * 60 * 1000)) {
+      res.status(429).json({ error: '비밀번호 변경 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
+      return;
+    }
+
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (!currentPassword) {
+      res.status(400).json({ error: '현재 비밀번호를 입력해 주세요.' });
+      return;
+    }
+
+    const validation = validateNewPassword(newPassword, currentPassword);
+    if (!validation.ok) {
+      const msg =
+        validation.code === 'same_as_current'
+          ? '새 비밀번호는 현재 비밀번호와 달라야 합니다.'
+          : validation.code === 'max_length'
+          ? '비밀번호는 최대 128자까지 설정할 수 있습니다.'
+          : '비밀번호는 8자 이상이어야 합니다.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    if (user.id === 'admin-root') {
+      const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+      if (envPasscode) {
+        res.status(409).json({
+          error: '관리자 비밀번호는 서버 환경 변수(ADMIN_PASSCODE)로 관리되고 있어 포털에서 변경할 수 없습니다.',
+        });
+        return;
+      }
+      if (!store.adminPasswordHash || !verifyPassword(currentPassword, store.adminPasswordHash)) {
+        res.status(401).json({ error: '현재 비밀번호가 올바르지 않습니다.' });
+        return;
+      }
+      store.adminPasswordHash = hashPassword(newPassword);
+      store.adminSessionVersion += 1;
+      addAudit(store, {
+        actorLoginId: user.loginId,
+        action: 'password_changed',
+        targetId: user.id,
+        detail: `Administrator ${user.loginId} changed account password`,
+        jurisdiction: 'GLOBAL',
+      });
+      saveStore(store);
+      const refreshedUser: AuthUser = { ...user, passwordManagedByEnv: false };
+      res.json({ ok: true, token: signSessionToken(refreshedUser, store.adminSessionVersion) });
+      return;
+    }
+
+    const member = store.members.find((m) => m.id === user.id && m.status === 'active');
+    const existingHash = member ? store.memberCredentials[member.loginId] : undefined;
+    if (!member || !existingHash) {
+      res.status(404).json({ error: '활성 회원 계정을 찾을 수 없습니다.' });
+      return;
+    }
+    if (!verifyPassword(currentPassword, existingHash)) {
+      res.status(401).json({ error: '현재 비밀번호가 올바르지 않습니다.' });
+      return;
+    }
+
+    store.memberCredentials[member.loginId] = hashPassword(newPassword);
+    store.memberSessionVersions[member.id] = (store.memberSessionVersions[member.id] ?? 0) + 1;
+    store.memberMustChangePassword[member.id] = false;
+    member.updatedAt = new Date().toISOString();
+    for (const [k, rec] of Object.entries(store.passwordResetTokens)) {
+      if (rec.memberId === member.id) {
+        delete store.passwordResetTokens[k];
+      }
+    }
+    addAudit(store, {
+      actorLoginId: member.loginId,
+      action: 'password_changed',
+      targetId: member.id,
+      detail: `Member ${member.loginId} changed account password`,
+      jurisdiction: member.jurisdiction,
+    });
+    saveStore(store);
+    res.json({
+      ok: true,
+      token: signSessionToken(
+        { ...user, mustChangePassword: false },
+        store.memberSessionVersions[member.id]
+      ),
+    });
+  });
+
+  // Public Secure Share Link Viewer (token + optional passcode + expiry check)
+  app.post('/api/share/:token/access', (req, res) => {
+    const token = String(req.params.token || '').trim();
+    if (isRateLimited(`share:${getClientIp(req)}:${token.slice(0, 24)}`, 20, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many passcode attempts. Please wait a few minutes.' });
+      return;
+    }
+    const record = store.shareLinks[token];
+    if (!record) {
+      res.status(404).json({ error: 'Invalid or revoked share link.' });
+      return;
+    }
+    if (new Date(record.expiresAt).getTime() < Date.now()) {
+      res.status(410).json({ error: 'Share link has expired.' });
+      return;
+    }
+    if (record.passcodeHash) {
+      const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+      if (!passcode) {
+        res.status(200).json({ requiresPasscode: true, token: record.token, expiresAt: record.expiresAt });
+        return;
+      }
+      if (passcode.length > 128 || !verifyPassword(passcode, record.passcodeHash)) {
+        res.status(401).json({ requiresPasscode: true, error: 'Incorrect passcode.' });
+        return;
+      }
+    }
+    const doc = store.documents.find((d) => d.id === record.documentId);
+    if (!doc) {
+      res.status(404).json({ error: 'Document no longer exists.' });
+      return;
+    }
+    record.viewsCount += 1;
+    saveStore(store);
+
+    const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+    res.json({
+      token: record.token,
+      docNumber: doc.docNumber,
+      title: doc.title,
+      ...getDocumentLanguages(doc),
+      senderName: doc.senderName,
+      senderOrg: doc.senderOrg,
+      recipientName: doc.recipientName,
+      recipientOrg: doc.recipientOrg,
+      ccLine: doc.ccLine,
+      issuedAt: doc.issuedAt || doc.updatedAt,
+      status: doc.status,
+      verificationToken: extractVerificationToken(doc.dispatches, doc.verificationToken) || record.token,
+      officialPdfKey: pdfArchive.officialPdfKey,
+      officialPdfSha256: pdfArchive.officialPdfSha256,
+      hasArchivedPdf: Boolean(pdfArchive.officialPdfKey),
+      securityLevel: doc.securityLevel,
+      bodyHtml: doc.bodyHtml,
+      design: doc.design,
+      approvalSteps: doc.approvalSteps,
+      disableDownload: record.disableDownload,
+      expiresAt: record.expiresAt,
+    });
+  });
+
+  // Public Secure Share Link Archived PDF Download (enforces expiry, passcode, and disableDownload)
+  app.post('/api/share/:token/pdf', (req, res) => {
+    const token = String(req.params.token || '');
+    const record = store.shareLinks[token];
+    if (!record) {
+      res.status(404).json({ error: 'Invalid or revoked share link.' });
+      return;
+    }
+    if (new Date(record.expiresAt).getTime() < Date.now()) {
+      res.status(410).json({ error: 'Share link has expired.' });
+      return;
+    }
+    if (record.disableDownload) {
+      res.status(403).json({ error: 'PDF download is disabled for this controlled share link.' });
+      return;
+    }
+    if (record.passcodeHash) {
+      const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+      if (!passcode || passcode.length > 128 || !verifyPassword(passcode, record.passcodeHash)) {
+        res.status(401).json({ error: 'Valid passcode required.' });
+        return;
+      }
+    }
+    const doc = store.documents.find((d) => d.id === record.documentId);
+    if (!doc) {
+      res.status(404).json({ error: 'Document no longer exists.' });
+      return;
+    }
+    const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+    if (!pdfArchive.officialPdfKey) {
+      res.status(404).json({ error: 'Archived official PDF not found for this document.' });
+      return;
+    }
+    const resolvedPath = path.resolve(R2_DIR, pdfArchive.officialPdfKey);
+    if (!resolvedPath.startsWith(R2_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ error: 'Archived official PDF file is unavailable.' });
+      return;
+    }
+    const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.download(resolvedPath, safeFileName);
+  });
+
+  const withVerificationToken = (doc: OfficialDocument): OfficialDocument => {
+    const verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+    const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+    return {
+      ...doc,
+      ...(verificationToken ? { verificationToken } : {}),
+      ...(pdfArchive.officialPdfKey ? { officialPdfKey: pdfArchive.officialPdfKey } : {}),
+      ...(pdfArchive.officialPdfSha256 ? { officialPdfSha256: pdfArchive.officialPdfSha256 } : {}),
+    };
+  };
+
+  // --- Authenticated APIs (Role- & Ownership-Scoped) ---
+  app.get('/api/bootstrap', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const isAdmin = user.role === 'admin';
+    const isMemberManager = canManageMembers(user);
+    const scopedMembers = isMemberManager
+      ? store.members
+      : store.members.map((m) =>
+          m.id === user.id || m.status === 'anonymized'
+            ? m
+            : {
+                ...m,
+                email: maskEmail(m.email),
+                phone: maskPhone(m.phone),
+              }
+        );
+    const scopedDocuments = store.documents
+      .filter((d) => canAccessDocument(d, user))
+      .map(withVerificationToken);
+    const scopedAuditLogs = isAdmin
+      ? store.auditLogs
+      : store.auditLogs.filter((entry) => entry.actorLoginId === user.loginId);
+    res.json({
+      groups: store.groups,
+      members: scopedMembers,
+      documents: scopedDocuments,
+      templates: store.templates,
+      designLibrary: store.designLibrary,
+      auditLogs: scopedAuditLogs,
+    });
+  });
+
+  // Member Groups: Create or Update (Admin & Author)
+  app.post('/api/groups', requireAuth(store), requireMemberManager, (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const code = String(b.code || '').trim().toUpperCase();
+    const name = String(b.name || '').trim();
+    if (!/^[A-Z0-9_-]{2,10}$/.test(code)) {
+      res.status(400).json({ error: '그룹 코드는 영문/숫자 2~10자여야 합니다.' });
+      return;
+    }
+    if (!name || name.length > 40) {
+      res.status(400).json({ error: '그룹명을 1~40자로 입력해 주세요.' });
+      return;
+    }
+    const existingIdx = store.groups.findIndex((g) => g.code === code);
+    if (existingIdx >= 0) {
+      store.groups[existingIdx] = { code, name };
+      for (const m of store.members) {
+        if (m.branchCode === code) {
+          m.branchName = name;
+        }
+      }
+    } else {
+      store.groups.push({ code, name });
+    }
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'group_updated',
+      targetId: code,
+      detail: `${existingIdx >= 0 ? 'Updated' : 'Created'} member group ${code} (${name})`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(existingIdx >= 0 ? 200 : 201).json({ groups: store.groups, group: { code, name } });
+  });
+
+  // Member Groups: Delete (Admin & Author, unused only)
+  app.delete('/api/groups/:code', requireAuth(store), requireMemberManager, (req: AuthedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (store.groups.length <= 1) {
+      res.status(400).json({ error: '최소 1개 이상의 회원 그룹이 필요합니다.' });
+      return;
+    }
+    const idx = store.groups.findIndex((g) => g.code === code);
+    if (idx === -1) {
+      res.status(404).json({ error: '회원 그룹을 찾을 수 없습니다.' });
+      return;
+    }
+    const activeAssigned = store.members.some((m) => m.branchCode === code && m.status !== 'anonymized');
+    if (activeAssigned) {
+      res.status(409).json({ error: '소속 회원이 있는 그룹은 삭제할 수 없습니다.' });
+      return;
+    }
+    const [removed] = store.groups.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'group_deleted',
+      targetId: removed.code,
+      detail: `Deleted member group ${removed.code} (${removed.name})`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ groups: store.groups });
+  });
+
+  // Members: create & issue login ID + one-time strong password (Admin & Author; only Admin can create Admin accounts)
+  app.post('/api/members', requireAuth(store), requireMemberManager, (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const fullName = String(b.fullName || '').trim();
+    const email = String(b.email || '').trim();
+    const organization = String(b.organization || '').trim();
+    const branchCode = String(b.branchCode || 'HQ').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10) || 'HQ';
+    const branchName = String(b.branchName || '서울 본부').trim();
+    if (!fullName || !email || !organization) {
+      res.status(400).json({ error: 'Full name, email, and organization are required.' });
+      return;
+    }
+
+    const requestedRole: MemberRole =
+      b.role === 'admin' || b.role === 'approver' || b.role === 'author' ? b.role : 'member';
+    if (requestedRole !== 'member' && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: '관리자 및 결재자 권한 계정은 관리자만 발급할 수 있습니다.' });
+      return;
+    }
+
+    const customLoginId = typeof b.loginId === 'string' ? b.loginId.trim().toLowerCase() : '';
+    const loginId =
+      customLoginId && /^[a-z0-9._-]{3,32}$/.test(customLoginId) && !store.members.some((m) => m.loginId === customLoginId)
+        ? customLoginId
+        : generateMemberLoginId(
+            branchCode,
+            store.members.map((m) => m.loginId)
+          );
+
+    const tempPassword = generateStrongPassword();
+    const now = new Date().toISOString();
+    const retentionDate = new Date(Date.now() + 1000 * 60 * 60 * 24 * 365 * 3).toISOString().slice(0, 10);
+
+    const matchedGroup = store.groups.find((g) => g.code === branchCode);
+    const resolvedGroupName = matchedGroup?.name || branchName;
+    const member: Member = {
+      id: `mem-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      loginId,
+      fullName,
+      email,
+      phone: String(b.phone || '').trim(),
+      organization,
+      branchCode,
+      branchName: resolvedGroupName,
+      title: String(b.title || '').trim(),
+      role: requestedRole,
+      status: 'active',
+      jurisdiction: b.jurisdiction === 'ID' || b.jurisdiction === 'GLOBAL' ? b.jurisdiction : 'KR',
+      consentPipa: Boolean(b.consentPipa),
+      consentUuPdp: Boolean(b.consentUuPdp),
+      consentCrossBorder: Boolean(b.consentCrossBorder),
+      consentRecordedAt: now,
+      retentionUntil: retentionDate,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.members.unshift(member);
+    store.memberCredentials[loginId] = hashPassword(tempPassword);
+    store.memberMustChangePassword[member.id] = true;
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'member_created',
+      targetId: member.id,
+      detail: `Issued account ${loginId} (${member.branchCode})`,
+      jurisdiction: member.jurisdiction,
+    });
+    saveStore(store);
+
+    res.status(201).json({
+      member,
+      issuedCredentials: { loginId, temporaryPassword: tempPassword },
+    });
+  });
+
+  // Reset member password (Admin & Author; non-admin cannot reset admin accounts)
+  app.post('/api/members/:id/reset-password', requireAuth(store), requireMemberManager, (req: AuthedRequest, res) => {
+    const member = store.members.find((m) => m.id === req.params.id);
+    if (!member || member.status === 'anonymized') {
+      res.status(404).json({ error: 'Active member not found.' });
+      return;
+    }
+    if (member.role !== 'member' && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: '관리자 및 결재자 계정의 비밀번호는 관리자만 재발급할 수 있습니다.' });
+      return;
+    }
+    const tempPassword = generateStrongPassword();
+    store.memberCredentials[member.loginId] = hashPassword(tempPassword);
+    store.memberSessionVersions[member.id] = (store.memberSessionVersions[member.id] ?? 0) + 1;
+    store.memberMustChangePassword[member.id] = true;
+    member.updatedAt = new Date().toISOString();
+    for (const [k, rec] of Object.entries(store.passwordResetTokens)) {
+      if (rec.memberId === member.id) {
+        delete store.passwordResetTokens[k];
+      }
+    }
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'password_reset',
+      targetId: member.id,
+      detail: `Re-issued temporary password for ${member.loginId}`,
+      jurisdiction: member.jurisdiction,
+    });
+    saveStore(store);
+    res.json({ issuedCredentials: { loginId: member.loginId, temporaryPassword: tempPassword } });
+  });
+
+  // Anonymize member record (Admin & Author; non-admin cannot anonymize admin accounts)
+  app.post('/api/members/:id/anonymize', requireAuth(store), requireMemberManager, (req: AuthedRequest, res) => {
+    const idx = store.members.findIndex((m) => m.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Member not found.' });
+      return;
+    }
+    const original = store.members[idx];
+    if (original.role !== 'member' && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: '관리자 및 결재자 계정은 관리자만 파기(익명화)할 수 있습니다.' });
+      return;
+    }
+    const anonymized = anonymizeMemberRecord(original, new Date().toISOString());
+    store.members[idx] = anonymized;
+    store.memberSessionVersions[original.id] = (store.memberSessionVersions[original.id] ?? 0) + 1;
+    delete store.memberCredentials[original.loginId];
+    delete store.memberMustChangePassword[original.id];
+    for (const [k, rec] of Object.entries(store.passwordResetTokens)) {
+      if (rec.memberId === original.id) {
+        delete store.passwordResetTokens[k];
+      }
+    }
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'member_anonymized',
+      targetId: original.id,
+      detail: `Anonymized PII for ${original.loginId} per PIPA / UU PDP erasure request`,
+      jurisdiction: original.jurisdiction,
+    });
+    saveStore(store);
+    res.json({ member: anonymized });
+  });
+
+  // Log audited PII unmask or export action
+  app.post('/api/privacy/audit', requireAuth(store), (req: AuthedRequest, res) => {
+    const action = req.body?.action === 'pii_unmasked' ? 'pii_unmasked' : 'data_exported';
+    const targetId = String(req.body?.targetId || 'roster').slice(0, 64);
+    const detail = String(req.body?.detail || '').slice(0, 240);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action,
+      targetId,
+      detail,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    const scopedAuditLogs =
+      req.authUser!.role === 'admin'
+        ? store.auditLogs
+        : store.auditLogs.filter((l) => l.actorLoginId === req.authUser!.loginId);
+    res.json({ auditLogs: scopedAuditLogs });
+  });
+
+  app.post('/api/translate', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    if (process.env.NODE_ENV === 'production') {
+      res.status(503).json({ error: 'Translation service is not configured. Draft translations manually.' });
+      return;
+    }
+    const { title, htmlContent, sourceLang, targetLang } = req.body ?? {};
+    if (typeof title !== 'string' || typeof htmlContent !== 'string' ||
+        !isDocumentLanguage(sourceLang) || !isDocumentLanguage(targetLang) || sourceLang === targetLang) {
+      res.status(400).json({ error: 'Invalid translation request.' });
+      return;
+    }
+    res.json({
+      translatedTitle: `[MOCK-${targetLang}] ${title}`,
+      translatedHtml: `[MOCK-${targetLang}] ${htmlContent}`,
+      mock: true,
+    });
+  });
+
+  // Official Documents: Create or Update
+  app.post('/api/documents', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const now = new Date().toISOString();
+    const branchCode = String(b.branchCode || req.authUser!.branchCode || 'HQ').toUpperCase().slice(0, 6);
+    if (b.id !== undefined && (typeof b.id !== 'string' || !b.id.trim())) {
+      res.status(400).json({ error: 'Document ID must be a non-empty string.' });
+      return;
+    }
+    const existingIdx = typeof b.id === 'string' ? store.documents.findIndex((d) => d.id === b.id) : -1;
+
+    if (typeof b.id === 'string' && existingIdx < 0) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    let languages: ReturnType<typeof languagesForSave>;
+    try {
+      languages = languagesForSave(b, existingIdx >= 0 ? store.documents[existingIdx] : undefined);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid document languages.' });
+      return;
+    }
+    const defaultContent = languages.translations[languages.defaultLang]!;
+    const title = defaultContent.title;
+
+    if (existingIdx >= 0) {
+      const prev = store.documents[existingIdx];
+      if (!canMutateDocument(prev, req.authUser!)) {
+        res.status(403).json({ error: 'You do not have permission to edit this document.' });
+        return;
+      }
+      if (!isDocumentEditable(prev.status)) {
+        res.status(409).json({
+          error:
+            '결재 상신 중이거나 승인·발송 완료된 공문은 수정할 수 없습니다. 초안 또는 반려 상태에서만 편집 가능합니다.',
+        });
+        return;
+      }
+      const existingVersions = Array.isArray(prev.versions) ? [...prev.versions] : [];
+      if (existingVersions.length === 0) {
+        existingVersions.push(
+          createVersionSnapshot(prev, {
+            savedBy: prev.createdBy,
+            savedAt: prev.updatedAt,
+            changeSummary: 'Initial draft',
+            versionNumber: 1,
+          })
+        );
+      }
+
+      // Prevent bypassing electronic approval workflow via direct status overwrite
+      const requestedStatus = b.status === 'draft' || b.status === 'pending_approval' ? b.status : prev.status;
+
+      const updated: OfficialDocument = {
+        ...prev,
+        docNumber: String(b.docNumber || prev.docNumber).trim(),
+        branchCode,
+        category: String(b.category || prev.category).trim(),
+        tags: b.tags !== undefined ? normalizeTags(b.tags) : prev.tags ?? [],
+        title,
+        ...languages,
+        senderName: String(b.senderName || prev.senderName).trim(),
+        senderOrg: String(b.senderOrg || prev.senderOrg).trim(),
+        recipientName: String(b.recipientName || '').trim(),
+        recipientOrg: String(b.recipientOrg || '').trim(),
+        recipientEmail: String(b.recipientEmail || '').trim(),
+        recipientMemberIds: Array.isArray(b.recipientMemberIds) ? b.recipientMemberIds : prev.recipientMemberIds,
+        ccLine: String(b.ccLine || '').trim(),
+        bodyHtml: defaultContent.bodyHtml,
+        securityLevel: b.securityLevel || prev.securityLevel,
+        status: requestedStatus,
+        design: sanitizeDocumentDesign(b.design, prev.design),
+        approvalSteps: Array.isArray(b.approvalSteps)
+          ? sanitizeSubmittedApprovalSteps(b.approvalSteps, store.members)
+          : prev.approvalSteps,
+        attachments: Array.isArray(b.attachments) ? b.attachments : prev.attachments,
+        versions: existingVersions,
+        updatedAt: now,
+      };
+
+      const diff = computeVersionDiff(prev, updated);
+      const snapshot = createVersionSnapshot(updated, {
+        savedBy: req.authUser!.loginId,
+        savedAt: now,
+        changeSummary: diff.summary,
+      });
+      updated.versions = [snapshot, ...existingVersions].slice(0, 50);
+
+      store.documents[existingIdx] = updated;
+      saveStore(store);
+      res.json({ document: updated });
+      return;
+    }
+
+    const docNumber =
+      typeof b.docNumber === 'string' && b.docNumber.trim()
+        ? b.docNumber.trim()
+        : generateOfficialDocNumber({
+            branchCode,
+            year: new Date().getFullYear(),
+            existingDocNumbers: store.documents.map((d) => d.docNumber),
+          });
+
+    const created: OfficialDocument = {
+      id: `doc-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      docNumber,
+      branchCode,
+      direction: b.direction === 'inbound' ? 'inbound' : 'outbound',
+      category: String(b.category || '일반공문').trim(),
+      tags: normalizeTags(b.tags),
+      title,
+      ...languages,
+      senderName: String(b.senderName || req.authUser!.fullName).trim(),
+      senderOrg: String(b.senderOrg || '한국센터글로벌네트워크').trim(),
+      recipientName: String(b.recipientName || '').trim(),
+      recipientOrg: String(b.recipientOrg || '').trim(),
+      recipientEmail: String(b.recipientEmail || '').trim(),
+      recipientMemberIds: Array.isArray(b.recipientMemberIds) ? b.recipientMemberIds : [],
+      ccLine: String(b.ccLine || '').trim(),
+      bodyHtml: defaultContent.bodyHtml,
+      securityLevel: b.securityLevel || 'internal',
+      status: b.status === 'pending_approval' ? 'pending_approval' : 'draft',
+      design: sanitizeDocumentDesign(b.design, {
+        ...DEFAULT_DOCUMENT_DESIGN,
+        ...store.designLibrary.defaultDesign,
+      }),
+      approvalSteps: sanitizeSubmittedApprovalSteps(b.approvalSteps, store.members),
+      attachments: Array.isArray(b.attachments) ? b.attachments : [],
+      dispatches: [],
+      versions: [],
+      createdBy: req.authUser!.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    created.versions = [
+      createVersionSnapshot(created, {
+        savedBy: req.authUser!.loginId,
+        savedAt: now,
+        changeSummary: 'Initial draft',
+        versionNumber: 1,
+      }),
+    ];
+
+    store.documents.unshift(created);
+    saveStore(store);
+    res.status(201).json({ document: created });
+  });
+
+  // Bulk Archive or Delete Official Documents
+  app.post('/api/documents/bulk', requireAuth(store), (req: AuthedRequest, res) => {
+    const action = req.body?.action;
+    if (action !== 'archive' && action !== 'delete') {
+      res.status(400).json({ error: 'Action must be "archive" or "delete".' });
+      return;
+    }
+    const rawIds = req.body?.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 100) {
+      res.status(400).json({ error: 'Provide between 1 and 100 document IDs.' });
+      return;
+    }
+    const ids = rawIds
+      .filter((id: unknown): id is string => typeof id === 'string')
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0 && id.length <= 80);
+
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'No valid document IDs provided.' });
+      return;
+    }
+
+    const idSet = new Set(ids);
+    const matchingDocs = store.documents.filter((d) => idSet.has(d.id));
+    if (action === 'delete' && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Only administrators can permanently delete documents.' });
+      return;
+    }
+    if (matchingDocs.some((d) => !canMutateDocument(d, req.authUser!))) {
+      res.status(403).json({ error: 'You do not have permission to modify one or more selected documents.' });
+      return;
+    }
+    const affectedDocNumbers = matchingDocs.map((d) => d.docNumber);
+
+    const now = new Date().toISOString();
+    const result = applyBulkDocumentAction(store.documents, ids, action, now);
+    if (result.affectedIds.length === 0) {
+      res.status(404).json({ error: 'No matching documents found.' });
+      return;
+    }
+
+    store.documents = result.documents;
+
+    if (action === 'delete') {
+      const deletedSet = new Set(result.affectedIds);
+      for (const [token, link] of Object.entries(store.shareLinks)) {
+        if (deletedSet.has(link.documentId)) {
+          delete store.shareLinks[token];
+        }
+      }
+    }
+
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: action === 'archive' ? 'doc_archived' : 'doc_deleted',
+      targetId: result.affectedIds.slice(0, 3).join(','),
+      detail: `${action === 'archive' ? 'Archived' : 'Deleted'} ${result.affectedIds.length} document(s): ${affectedDocNumbers.slice(0, 5).join(', ')}`,
+      jurisdiction: 'GLOBAL',
+    });
+
+    saveStore(store);
+    res.json({
+      documents: store.documents
+        .filter((d) => canAccessDocument(d, req.authUser!))
+        .map(withVerificationToken),
+      affectedIds: result.affectedIds,
+      auditLogs: store.auditLogs,
+    });
+  });
+
+  // Revert Official Document to a previous historical version (non-destructive)
+  app.post('/api/documents/:id/versions/:versionId/revert', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.documents.findIndex((d) => d.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canMutateDocument(store.documents[idx], req.authUser!)) {
+      res.status(403).json({ error: 'You do not have permission to revert this document.' });
+      return;
+    }
+    if (!isDocumentEditable(store.documents[idx].status)) {
+      res.status(409).json({
+        error:
+          '결재 상신 중이거나 승인·발송 완료된 공문은 이전 버전으로 복원할 수 없습니다.',
+      });
+      return;
+    }
+    const versionId = String(req.params.versionId || '').trim();
+    const result = revertDocumentToVersion(
+      store.documents[idx],
+      versionId,
+      req.authUser!.loginId,
+      new Date().toISOString()
+    );
+    if (!result.ok) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+    store.documents[idx] = result.document;
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'doc_reverted',
+      targetId: result.document.id,
+      detail: `Reverted ${result.document.docNumber} to v${result.targetVersion.versionNumber}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ document: withVerificationToken(result.document) });
+  });
+
+  // Electronic Approval decision
+  app.post('/api/documents/:id/approval', requireAuth(store), (req: AuthedRequest, res) => {
+    const doc = store.documents.find((d) => d.id === req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment : '';
+    const now = new Date().toISOString();
+    const result = applyApprovalDecision({
+      steps: doc.approvalSteps,
+      actorId: req.authUser!.id,
+      actorRole: req.authUser!.role,
+      decision,
+      comment,
+      actedAtIso: now,
+    });
+
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    doc.approvalSteps = result.steps;
+    doc.status = result.nextDocumentStatus;
+    doc.updatedAt = now;
+
+    if (result.nextDocumentStatus === 'approved') {
+      doc.issuedAt = doc.issuedAt || now;
+      let verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+      if (!verificationToken) {
+        verificationToken = crypto.randomBytes(18).toString('base64url');
+        const expiresAt = new Date(Date.now() + 365 * 86400 * 1000).toISOString();
+        store.shareLinks[verificationToken] = {
+          token: verificationToken,
+          documentId: doc.id,
+          passcodeHash: undefined,
+          disableDownload: true,
+          expiresAt,
+          createdBy: req.authUser!.loginId,
+          createdAt: now,
+          viewsCount: 0,
+        };
+        doc.dispatches.unshift({
+          id: `disp-qr-${Date.now()}`,
+          channel: 'verification_qr',
+          target: `#/share/${verificationToken}`,
+          dispatchedBy: req.authUser!.loginId,
+          dispatchedAt: now,
+          shareToken: verificationToken,
+          expiresAt,
+          passcodeProtected: false,
+          disableDownload: true,
+          status: 'delivered',
+        });
+      }
+      doc.verificationToken = verificationToken;
+    }
+
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'approval_acted',
+      targetId: doc.id,
+      detail: `${doc.docNumber} ${decision}${comment ? ` — ${comment.slice(0, 80)}` : ''}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ document: withVerificationToken(doc) });
+  });
+
+  // Dispatch official document (Portal / Email / Secure Share Link)
+  app.post('/api/documents/:id/dispatch', requireAuth(store), async (req: AuthedRequest, res) => {
+    const doc = store.documents.find((d) => d.id === req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canMutateDocument(doc, req.authUser!)) {
+      res.status(403).json({ error: 'You do not have permission to dispatch this document.' });
+      return;
+    }
+    if (!isDocumentDispatchable(doc.status)) {
+      res.status(403).json({
+        error:
+          '최종 전자결재 승인이 완료된 공문만 발송하거나 보안 공유 링크를 생성할 수 있습니다.',
+      });
+      return;
+    }
+    const channel = req.body?.channel;
+    const now = new Date().toISOString();
+
+    if (channel === 'share_link') {
+      const expireDays = Math.min(90, Math.max(1, Number(req.body?.expireDays) || 7));
+      const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+      const disableDownload = req.body?.disableDownload !== false;
+      const token = crypto.randomBytes(18).toString('base64url');
+      const expiresAt = new Date(Date.now() + expireDays * 86400 * 1000).toISOString();
+
+      store.shareLinks[token] = {
+        token,
+        documentId: doc.id,
+        passcodeHash: passcode ? hashPassword(passcode) : undefined,
+        disableDownload,
+        expiresAt,
+        createdBy: req.authUser!.loginId,
+        createdAt: now,
+        viewsCount: 0,
+      };
+
+      const record = {
+        id: `disp-${Date.now()}`,
+        channel: 'share_link' as const,
+        target: `#/share/${token}`,
+        dispatchedBy: req.authUser!.loginId,
+        dispatchedAt: now,
+        shareToken: token,
+        expiresAt,
+        passcodeProtected: Boolean(passcode),
+        disableDownload,
+        status: 'delivered' as const,
+      };
+      doc.dispatches.unshift(record);
+      if (doc.status === 'approved') {
+        doc.status = 'sent';
+        doc.issuedAt = doc.issuedAt || now;
+      }
+      doc.verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+      doc.updatedAt = now;
+      addAudit(store, {
+        actorLoginId: req.authUser!.loginId,
+        action: 'share_link_created',
+        targetId: doc.id,
+        detail: `Created secure link for ${doc.docNumber} (expires ${expiresAt.slice(0, 10)})`,
+        jurisdiction: 'GLOBAL',
+      });
+      saveStore(store);
+      res.json({ document: withVerificationToken(doc), dispatch: record });
+      return;
+    }
+
+    if (channel === 'email' || channel === 'portal') {
+      const target = String(req.body?.target || doc.recipientEmail || doc.recipientOrg || 'All Recipients').trim();
+      const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
+      const existingArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+      let officialPdfKey = existingArchive.officialPdfKey;
+      let officialPdfSha256 = existingArchive.officialPdfSha256;
+      let attachmentBase64: string | undefined;
+      let deliveryMode: 'resend' | 'simulated' | undefined;
+      let recordStatus: 'delivered' | 'delivered (simulated)' = 'delivered';
+
+      if (channel === 'email') {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target) || target.length > 160) {
+          res.status(400).json({ error: '유효한 수신 이메일 주소를 입력해 주세요.' });
+          return;
+        }
+
+        const rawPdfBase64 = typeof req.body?.pdfBase64 === 'string' ? req.body.pdfBase64.trim() : '';
+        if (rawPdfBase64) {
+          if (rawPdfBase64.length > MAX_OFFICIAL_PDF_BASE64_LENGTH) {
+            res.status(413).json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' });
+            return;
+          }
+          const pdfBuf = Buffer.from(rawPdfBase64, 'base64');
+          if (pdfBuf.byteLength > MAX_OFFICIAL_PDF_BYTES) {
+            res.status(413).json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' });
+            return;
+          }
+          if (!isValidPdfBytes(pdfBuf)) {
+            res.status(400).json({ error: '올바른 PDF 형식의 파일만 보관 및 발송할 수 있습니다.' });
+            return;
+          }
+          const computedSha256 = crypto.createHash('sha256').update(pdfBuf).digest('hex');
+          const clientSha256 =
+            typeof req.body?.pdfSha256 === 'string' ? req.body.pdfSha256.trim().toLowerCase() : '';
+          if (clientSha256 && (!isValidSha256Hex(clientSha256) || clientSha256 !== computedSha256)) {
+            res.status(400).json({ error: 'PDF SHA-256 무결성 해시가 일치하지 않습니다.' });
+            return;
+          }
+
+          if (!officialPdfKey) {
+            const archiveKey = buildOfficialPdfKey(doc.id, doc.docNumber);
+            const resolvedPath = path.resolve(R2_DIR, archiveKey);
+            if (!resolvedPath.startsWith(R2_DIR + path.sep)) {
+              res.status(400).json({ error: 'Invalid archive storage key.' });
+              return;
+            }
+            ensureStorageDirs();
+            fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+            fs.writeFileSync(resolvedPath, pdfBuf);
+            officialPdfKey = archiveKey;
+            officialPdfSha256 = computedSha256;
+          }
+          attachmentBase64 = rawPdfBase64;
+        }
+
+        if (!attachmentBase64 && officialPdfKey) {
+          const resolvedPath = path.resolve(R2_DIR, officialPdfKey);
+          if (resolvedPath.startsWith(R2_DIR + path.sep) && fs.existsSync(resolvedPath)) {
+            attachmentBase64 = fs.readFileSync(resolvedPath).toString('base64');
+          }
+        }
+
+        const verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+        const requestOrigin = `${req.protocol}://${req.get('host')}`;
+        const appOrigin = resolveSafeAppOrigin(process.env.APP_URL, requestOrigin);
+        const verificationUrl = verificationToken
+          ? `${appOrigin}/#/share/${encodeURIComponent(verificationToken)}`
+          : undefined;
+        const emailHtml = buildOfficialTransmittalEmailHtml({
+          docNumber: doc.docNumber,
+          title: doc.title,
+          senderOrg: doc.senderOrg,
+          senderName: doc.senderName,
+          recipientOrg: doc.recipientOrg,
+          recipientName: doc.recipientName,
+          issuedAt: doc.issuedAt || now,
+          verificationUrl,
+          pdfSha256: officialPdfSha256,
+        });
+
+        const resendApiKey = process.env.RESEND_API_KEY?.trim();
+        if (resendApiKey) {
+          const mailFrom = process.env.MAIL_FROM?.trim() || 'KCN Secretariat <official@koreancenter.net>';
+          const resendRes = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: mailFrom,
+              to: [target],
+              subject: `[공문] ${doc.title} (${doc.docNumber})`,
+              html: emailHtml,
+              ...(attachmentBase64
+                ? { attachments: [{ filename: safeFileName, content: attachmentBase64 }] }
+                : {}),
+            }),
+          });
+          if (!resendRes.ok) {
+            const errText = await resendRes.text().catch(() => '');
+            res.status(502).json({
+              error: `Resend 이메일 발송 실패 (${resendRes.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`,
+            });
+            return;
+          }
+          deliveryMode = 'resend';
+          recordStatus = 'delivered';
+        } else {
+          deliveryMode = 'simulated';
+          recordStatus = 'delivered (simulated)';
+        }
+      }
+
+      const record = {
+        id: `disp-${Date.now()}`,
+        channel: channel as 'email' | 'portal',
+        target,
+        dispatchedBy: req.authUser!.loginId,
+        dispatchedAt: now,
+        ...(officialPdfKey
+          ? { pdfKey: officialPdfKey, pdfSha256: officialPdfSha256, pdfFileName: safeFileName }
+          : {}),
+        ...(deliveryMode ? { deliveryMode } : {}),
+        status: recordStatus,
+      };
+      doc.dispatches.unshift(record);
+      doc.status = 'sent';
+      doc.issuedAt = doc.issuedAt || now;
+      doc.verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+      doc.officialPdfKey = officialPdfKey;
+      doc.officialPdfSha256 = officialPdfSha256;
+      doc.updatedAt = now;
+      addAudit(store, {
+        actorLoginId: req.authUser!.loginId,
+        action: 'doc_dispatched',
+        targetId: doc.id,
+        detail: `Dispatched ${doc.docNumber} via ${channel}${deliveryMode ? ` (${deliveryMode})` : ''} to ${target}${officialPdfSha256 ? ` [sha256:${officialPdfSha256.slice(0, 12)}]` : ''}`,
+        jurisdiction: 'GLOBAL',
+      });
+      saveStore(store);
+      res.json({
+        document: withVerificationToken(doc),
+        dispatch: record,
+        officialPdfUrl: officialPdfKey
+          ? `/api/documents/${encodeURIComponent(doc.id)}/official-pdf`
+          : undefined,
+        deliveryMode,
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported dispatch channel.' });
+  });
+
+  // Authenticated Official Archived PDF Download (strict path.resolve confinement)
+  app.get('/api/documents/:id/official-pdf', requireAuth(store), (req: AuthedRequest, res) => {
+    const doc = store.documents.find((d) => d.id === req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canAccessDocument(doc, req.authUser!)) {
+      res.status(403).json({ error: 'You do not have permission to access this document.' });
+      return;
+    }
+    const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+    if (!pdfArchive.officialPdfKey) {
+      res.status(404).json({ error: 'Archived official PDF not found for this document.' });
+      return;
+    }
+    const resolvedPath = path.resolve(R2_DIR, pdfArchive.officialPdfKey);
+    if (!resolvedPath.startsWith(R2_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ error: 'Archived official PDF file not found.' });
+      return;
+    }
+    const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.download(resolvedPath, safeFileName);
+  });
+
+  // Templates CRUD
+  app.post('/api/templates', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const name = String(b.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Template name is required.' });
+      return;
+    }
+    const tpl: DocumentTemplate = {
+      id: `tpl-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      name,
+      category: String(b.category || '일반공문').trim(),
+      description: String(b.description || '').trim(),
+      defaultTitle: String(b.defaultTitle || name).trim(),
+      bodyHtml: String(b.bodyHtml || '<p></p>'),
+      design: b.design,
+      securityLevel: b.securityLevel || 'internal',
+      tags: normalizeTags(b.tags),
+      isSystem: false,
+      createdAt: new Date().toISOString(),
+    };
+    store.templates.unshift(tpl);
+    saveStore(store);
+    res.status(201).json({ template: tpl });
+  });
+
+  app.delete('/api/templates/:id', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
+    const idx = store.templates.findIndex((t) => t.id === req.params.id && !t.isSystem);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Custom template not found.' });
+      return;
+    }
+    store.templates.splice(idx, 1);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // --- Official Document Design Studio APIs (Headers, Footers, Assets, Backgrounds, Defaults) ---
+  app.post('/api/design/presets', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const type = b.type === 'footer' ? 'footer' : b.type === 'header' ? 'header' : null;
+    if (!type) {
+      res.status(400).json({ error: 'Preset type must be "header" or "footer".' });
+      return;
+    }
+    const name = String(b.name || '').trim().slice(0, 80);
+    if (!name) {
+      res.status(400).json({ error: '프리셋 이름을 입력해 주세요.' });
+      return;
+    }
+    const description = String(b.description || '').trim().slice(0, 200);
+    const html = String(b.html || '<p></p>').slice(0, 250_000);
+    const logoAssetId = typeof b.logoAssetId === 'string' && b.logoAssetId.trim() ? b.logoAssetId.trim() : undefined;
+    const rawLogoUrl = typeof b.logoUrl === 'string' ? b.logoUrl.trim() : undefined;
+    const logoUrl = rawLogoUrl && isSafeDesignImageUrl(rawLogoUrl) ? rawLogoUrl : undefined;
+    const logoPosition: DesignLogoPosition =
+      b.logoPosition === 'center' || b.logoPosition === 'right' ? b.logoPosition : 'left';
+    const logoHeightPx = Math.min(140, Math.max(20, Number(b.logoHeightPx) || (type === 'header' ? 48 : 32)));
+    const showDivider = b.showDivider !== false;
+    const isDefault = Boolean(b.isDefault);
+    const now = new Date().toISOString();
+
+    const list = type === 'header' ? store.designLibrary.headerPresets : store.designLibrary.footerPresets;
+    const existingIdx = typeof b.id === 'string' && b.id.trim()
+      ? list.findIndex((p) => p.id === b.id.trim())
+      : -1;
+
+    if (isDefault) {
+      for (const item of list) {
+        item.isDefault = false;
+      }
+    }
+
+    let saved: DesignSectionPreset;
+    if (existingIdx >= 0) {
+      saved = {
+        ...list[existingIdx],
+        name,
+        description,
+        html,
+        logoAssetId,
+        logoUrl,
+        logoPosition,
+        logoHeightPx,
+        showDivider,
+        isDefault: isDefault || Boolean(list[existingIdx].isDefault),
+        updatedAt: now,
+      };
+      list[existingIdx] = saved;
+    } else {
+      saved = {
+        id: `${type === 'header' ? 'hdr' : 'ftr'}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        type,
+        name,
+        description,
+        html,
+        logoAssetId,
+        logoUrl,
+        logoPosition,
+        logoHeightPx,
+        showDivider,
+        isDefault: isDefault || list.length === 0,
+        createdBy: req.authUser!.loginId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      list.unshift(saved);
+    }
+
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'design_updated',
+      targetId: saved.id,
+      detail: `${existingIdx >= 0 ? 'Updated' : 'Created'} ${type} preset "${saved.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(existingIdx >= 0 ? 200 : 201).json({ preset: saved, designLibrary: store.designLibrary });
+  });
+
+  app.delete('/api/design/presets/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const hdrIdx = store.designLibrary.headerPresets.findIndex((p) => p.id === id);
+    const ftrIdx = store.designLibrary.footerPresets.findIndex((p) => p.id === id);
+    if (hdrIdx === -1 && ftrIdx === -1) {
+      res.status(404).json({ error: '프리셋을 찾을 수 없습니다.' });
+      return;
+    }
+    if (hdrIdx >= 0) {
+      const [removed] = store.designLibrary.headerPresets.splice(hdrIdx, 1);
+      if (store.designLibrary.defaultDesign.headerPresetId === removed.id) {
+        store.designLibrary.defaultDesign.headerPresetId = undefined;
+        store.designLibrary.defaultDesign.customHeaderHtml = undefined;
+      }
+      addAudit(store, {
+        actorLoginId: req.authUser!.loginId,
+        action: 'design_updated',
+        targetId: removed.id,
+        detail: `Deleted header preset "${removed.name}"`,
+        jurisdiction: 'GLOBAL',
+      });
+    } else if (ftrIdx >= 0) {
+      const [removed] = store.designLibrary.footerPresets.splice(ftrIdx, 1);
+      if (store.designLibrary.defaultDesign.footerPresetId === removed.id) {
+        store.designLibrary.defaultDesign.footerPresetId = undefined;
+        store.designLibrary.defaultDesign.customFooterHtml = undefined;
+      }
+      addAudit(store, {
+        actorLoginId: req.authUser!.loginId,
+        action: 'design_updated',
+        targetId: removed.id,
+        detail: `Deleted footer preset "${removed.name}"`,
+        jurisdiction: 'GLOBAL',
+      });
+    }
+    saveStore(store);
+    res.json({ designLibrary: store.designLibrary });
+  });
+
+  app.post('/api/design/assets', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const name = String(b.name || '').trim().slice(0, 80);
+    const category = normalizeAssetCategory(b.category);
+    const dataUrl = typeof b.dataUrl === 'string' ? b.dataUrl.trim() : '';
+    const mimeType = typeof b.mimeType === 'string' ? b.mimeType.trim().toLowerCase() : '';
+
+    if (!name) {
+      res.status(400).json({ error: '이미지 이름을 입력해 주세요.' });
+      return;
+    }
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType) || !isSafeDesignImageUrl(dataUrl)) {
+      res.status(400).json({ error: 'PNG, JPG, WebP, GIF 형식의 안전한 이미지만 등록할 수 있습니다.' });
+      return;
+    }
+    if (dataUrl.length > MAX_DESIGN_ASSET_DATA_URL_LENGTH) {
+      res.status(413).json({ error: '이미지 크기가 허용 제한을 초과했습니다.' });
+      return;
+    }
+
+    const asset: DesignAsset = {
+      id: `ast-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      name,
+      category,
+      dataUrl,
+      mimeType,
+      width: typeof b.width === 'number' && Number.isFinite(b.width) ? Math.round(b.width) : undefined,
+      height: typeof b.height === 'number' && Number.isFinite(b.height) ? Math.round(b.height) : undefined,
+      createdBy: req.authUser!.loginId,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.designLibrary.assets.unshift(asset);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'design_updated',
+      targetId: asset.id,
+      detail: `Uploaded ${asset.category} image asset "${asset.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ asset, designLibrary: store.designLibrary });
+  });
+
+  app.delete('/api/design/assets/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const idx = store.designLibrary.assets.findIndex((a) => a.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: '이미지를 찾을 수 없습니다.' });
+      return;
+    }
+    const [removed] = store.designLibrary.assets.splice(idx, 1);
+
+    for (const p of [...store.designLibrary.headerPresets, ...store.designLibrary.footerPresets]) {
+      if (p.logoAssetId === removed.id) {
+        p.logoAssetId = undefined;
+        p.logoUrl = undefined;
+      }
+    }
+    if (store.designLibrary.defaultDesign.sealAssetId === removed.id) {
+      store.designLibrary.defaultDesign.sealAssetId = undefined;
+      store.designLibrary.defaultDesign.sealImageUrl = undefined;
+    }
+    if (store.designLibrary.defaultDesign.backgroundAssetId === removed.id) {
+      store.designLibrary.defaultDesign.backgroundAssetId = undefined;
+      store.designLibrary.defaultDesign.backgroundImageUrl = undefined;
+    }
+
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'design_updated',
+      targetId: removed.id,
+      detail: `Deleted ${removed.category} image asset "${removed.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ designLibrary: store.designLibrary });
+  });
+
+  app.post('/api/design/defaults', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const b = (req.body?.design ?? req.body ?? {}) as Partial<DocumentDesign>;
+    const next = sanitizeDocumentDesign(b, {
+      ...DEFAULT_DOCUMENT_DESIGN,
+      ...store.designLibrary.defaultDesign,
+    });
+    store.designLibrary.defaultDesign = next;
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'design_updated',
+      targetId: 'default-design',
+      detail: 'Updated default official document design configuration',
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ designLibrary: store.designLibrary });
+  });
+
+  // R2-compatible Attachment Upload / Download (strict path.resolve confinement)
+  app.post('/api/r2/upload', requireAuth(store), (req: AuthedRequest, res) => {
+    if (!canWriteDocuments(req.authUser!)) {
+      res.status(403).json({ error: 'Document author or higher role is required.' });
+      return;
+    }
+    const fileName = String(req.body?.fileName || 'attachment.bin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const contentType = String(req.body?.contentType || 'application/octet-stream').slice(0, 120);
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+    const buf = Buffer.from(dataBase64, 'base64');
+    if (buf.byteLength > 5 * 1024 * 1024) {
+      res.status(413).json({ error: 'Attachment exceeds 5MB limit.' });
+      return;
+    }
+    const key = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${fileName}`;
+    const resolvedPath = path.resolve(R2_DIR, key);
+    if (!resolvedPath.startsWith(R2_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid storage key.' });
+      return;
+    }
+    ensureStorageDirs();
+    fs.writeFileSync(resolvedPath, buf);
+    res.status(201).json({
+      key,
+      fileName,
+      sizeBytes: buf.byteLength,
+      contentType,
+      uploadedAt: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/r2/:key', requireAuth(store), (req: AuthedRequest, res) => {
+    const key = String(req.params.key || '');
+    if (!/^[a-zA-Z0-9._-]+$/.test(key)) {
+      res.status(400).json({ error: 'Invalid key.' });
+      return;
+    }
+    if (!canDownloadR2Attachment(key, req.authUser!, store.documents, canAccessDocument)) {
+      res.status(403).json({ error: 'You do not have permission to access this attachment.' });
+      return;
+    }
+    const resolvedPath = path.resolve(R2_DIR, key);
+    if (!resolvedPath.startsWith(R2_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ error: 'Attachment not found.' });
+      return;
+    }
+    res.setHeader('Content-Security-Policy', 'sandbox');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.download(resolvedPath, key);
+  });
+
+  const httpServer = http.createServer(app);
+
+  // Mount Vite middleware in dev or static dist in production
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`[KCN Portal] portal.koreancenter.net dev server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

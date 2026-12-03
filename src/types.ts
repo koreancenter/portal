@@ -1,0 +1,297 @@
+export type Locale = 'ko' | 'en' | 'id';
+export interface DocumentContent {
+  title: string;
+  bodyHtml: string;
+}
+export type DocumentTranslations = Partial<Record<Locale, DocumentContent>>;
+
+export type ThemeId = 'dark' | 'spring' | 'summer' | 'autumn' | 'winter';
+
+export type MemberRole = 'admin' | 'approver' | 'author' | 'member';
+export type MemberStatus = 'active' | 'suspended' | 'anonymized';
+export type Jurisdiction = 'KR' | 'ID' | 'GLOBAL';
+
+export interface MemberGroup {
+  code: string;
+  name: string;
+}
+
+export interface Member {
+  id: string;
+  loginId: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  organization: string;
+  branchCode: string; // e.g., HQ, JKT, SUB, DPS, PUS
+  branchName: string;
+  title: string;
+  role: MemberRole;
+  status: MemberStatus;
+  jurisdiction: Jurisdiction;
+  consentPipa: boolean;
+  consentUuPdp: boolean;
+  consentCrossBorder: boolean;
+  consentRecordedAt: string;
+  retentionUntil: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
+export type DocumentDirection = 'outbound' | 'inbound';
+export type DocumentStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'sent'
+  | 'received'
+  | 'archived';
+
+export type DocumentHeaderStyle = 'standard' | 'diplomatic' | 'minimal';
+export type DocumentFontStyle = 'sans' | 'serif' | 'times';
+export type DesignAssetCategory = 'logo' | 'seal' | 'stamp' | 'background';
+export type DesignBackgroundFit = 'cover' | 'contain' | 'center';
+export type DesignLogoPosition = 'left' | 'center' | 'right';
+
+export interface DesignAsset {
+  id: string;
+  name: string;
+  category: DesignAssetCategory;
+  dataUrl: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface DesignSectionPreset {
+  id: string;
+  type: 'header' | 'footer';
+  name: string;
+  description: string;
+  html: string;
+  logoAssetId?: string;
+  logoUrl?: string;
+  logoPosition?: DesignLogoPosition;
+  logoHeightPx?: number;
+  showDivider?: boolean;
+  isDefault?: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocumentDesign {
+  headerStyle: DocumentHeaderStyle;
+  fontStyle: DocumentFontStyle;
+  organizationTitle: string;
+  organizationSubtitle: string;
+  addressLine: string;
+  contactLine: string;
+  showSeal: boolean;
+  showApprovalBox?: boolean;
+  sealLabel: string;
+  watermarkText: string;
+  density: 'compact' | 'standard';
+  headerPresetId?: string;
+  customHeaderHtml?: string;
+  headerLogoUrl?: string;
+  headerLogoPosition?: DesignLogoPosition;
+  headerLogoHeightPx?: number;
+  headerShowDivider?: boolean;
+  footerPresetId?: string;
+  customFooterHtml?: string;
+  footerLogoUrl?: string;
+  footerLogoPosition?: DesignLogoPosition;
+  footerLogoHeightPx?: number;
+  footerShowDivider?: boolean;
+  sealAssetId?: string;
+  sealImageUrl?: string;
+  backgroundAssetId?: string;
+  backgroundImageUrl?: string;
+  backgroundOpacity?: number;
+  backgroundFit?: DesignBackgroundFit;
+}
+
+export interface DesignLibrary {
+  headerPresets: DesignSectionPreset[];
+  footerPresets: DesignSectionPreset[];
+  assets: DesignAsset[];
+  defaultDesign: DocumentDesign;
+}
+
+export type ApprovalActionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ApprovalStep {
+  order: number;
+  roleLabel: string;
+  approverId: string;
+  approverName: string;
+  status: ApprovalActionStatus;
+  comment?: string;
+  actedAt?: string;
+}
+
+export interface AttachmentRef {
+  key: string;
+  fileName: string;
+  sizeBytes: number;
+  contentType: string;
+  uploadedAt: string;
+}
+
+export interface DispatchRecord {
+  id: string;
+  channel: 'portal' | 'email' | 'share_link' | 'verification_qr';
+  target: string;
+  dispatchedBy: string;
+  dispatchedAt: string;
+  shareToken?: string;
+  expiresAt?: string;
+  passcodeProtected?: boolean;
+  disableDownload?: boolean;
+  pdfKey?: string;
+  pdfSha256?: string;
+  pdfFileName?: string;
+  deliveryMode?: 'resend' | 'simulated';
+  status: 'delivered' | 'delivered (simulated)' | 'viewed' | 'expired';
+}
+
+export interface DocumentVersion {
+  defaultLang?: Locale;
+  translations?: DocumentTranslations;
+  id: string;
+  versionNumber: number;
+  docNumber: string;
+  title: string;
+  category: string;
+  senderName: string;
+  senderOrg: string;
+  recipientName: string;
+  recipientOrg: string;
+  recipientEmail: string;
+  ccLine: string;
+  bodyHtml: string;
+  securityLevel: SecurityLevel;
+  status: DocumentStatus;
+  design: DocumentDesign;
+  savedBy: string;
+  savedAt: string;
+  changeSummary: string;
+  tags?: string[];
+}
+
+export interface OfficialDocument {
+  defaultLang?: Locale;
+  translations?: DocumentTranslations;
+  id: string;
+  docNumber: string;
+  branchCode: string;
+  direction: DocumentDirection;
+  category: string;
+  title: string;
+  senderName: string;
+  senderOrg: string;
+  recipientName: string;
+  recipientOrg: string;
+  recipientEmail: string;
+  recipientMemberIds: string[];
+  ccLine: string;
+  bodyHtml: string;
+  securityLevel: SecurityLevel;
+  status: DocumentStatus;
+  design: DocumentDesign;
+  approvalSteps: ApprovalStep[];
+  attachments: AttachmentRef[];
+  dispatches: DispatchRecord[];
+  tags?: string[];
+  versions?: DocumentVersion[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  issuedAt?: string;
+  verificationToken?: string;
+  officialPdfKey?: string;
+  officialPdfSha256?: string;
+}
+
+export interface DocumentTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  defaultTitle: string;
+  bodyHtml: string;
+  design: DocumentDesign;
+  securityLevel: SecurityLevel;
+  tags?: string[];
+  isSystem?: boolean;
+  createdAt: string;
+}
+
+export interface PrivacyAuditEntry {
+  id: string;
+  actorLoginId: string;
+  action:
+    | 'member_created'
+    | 'password_reset'
+    | 'password_changed'
+    | 'password_reset_requested'
+    | 'password_reset_completed'
+    | 'pii_unmasked'
+    | 'data_exported'
+    | 'member_anonymized'
+    | 'doc_dispatched'
+    | 'share_link_created'
+    | 'approval_acted'
+    | 'doc_reverted'
+    | 'doc_archived'
+    | 'doc_deleted'
+    | 'group_updated'
+    | 'group_deleted'
+    | 'design_updated';
+  targetId: string;
+  detail: string;
+  jurisdiction: Jurisdiction;
+  timestamp: string;
+}
+
+export interface AuthUser {
+  id: string;
+  loginId: string;
+  fullName: string;
+  role: MemberRole;
+  branchCode: string;
+  branchName: string;
+  passwordManagedByEnv?: boolean;
+  mustChangePassword?: boolean;
+}
+
+export interface ShareLinkPayload {
+  defaultLang?: Locale;
+  translations?: DocumentTranslations;
+  token: string;
+  docNumber: string;
+  title: string;
+  senderName: string;
+  senderOrg: string;
+  recipientName: string;
+  recipientOrg: string;
+  ccLine: string;
+  issuedAt?: string;
+  status?: DocumentStatus;
+  verificationToken?: string;
+  officialPdfKey?: string;
+  officialPdfSha256?: string;
+  hasArchivedPdf?: boolean;
+  securityLevel: SecurityLevel;
+  bodyHtml: string;
+  design: DocumentDesign;
+  approvalSteps: ApprovalStep[];
+  disableDownload: boolean;
+  expiresAt: string;
+  requiresPasscode?: boolean;
+}

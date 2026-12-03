@@ -1,0 +1,2725 @@
+/**
+ * Cloudflare Pages Functions API Router for portal.koreancenter.net
+ * Full API parity with server.ts using Cloudflare D1 (env.DB) + Cloudflare R2 (env.R2_DOCS).
+ * Zero Cookies — Stateless HMAC-SHA256 Authorization: Bearer tokens only.
+ */
+import {
+  DEFAULT_DOCUMENT_DESIGN,
+  DEFAULT_MEMBER_GROUPS,
+  SEED_FOOTER_PRESETS,
+  SEED_HEADER_PRESETS,
+  SEED_TEMPLATES,
+} from '../../src/data/seedData';
+import type {
+  ApprovalStep,
+  AttachmentRef,
+  AuthUser,
+  DesignAsset,
+  DesignLibrary,
+  DesignLogoPosition,
+  DesignSectionPreset,
+  DispatchRecord,
+  DocumentDesign,
+  DocumentDirection,
+  DocumentStatus,
+  DocumentTemplate,
+  DocumentVersion,
+  Jurisdiction,
+  Member,
+  MemberGroup,
+  MemberRole,
+  MemberStatus,
+  OfficialDocument,
+  PrivacyAuditEntry,
+  SecurityLevel,
+} from '../../src/types';
+import {
+  applyApprovalDecision,
+  extractVerificationToken,
+  isDocumentDispatchable,
+  isDocumentEditable,
+} from '../../src/utils/approval';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_DESIGN_ASSET_DATA_URL_LENGTH,
+  isSafeDesignImageUrl,
+  normalizeAssetCategory,
+  sanitizeDocumentDesign,
+} from '../../src/utils/designAssets';
+import {
+  canDownloadR2Attachment,
+  resolveSafeAppOrigin,
+  sanitizeSubmittedApprovalSteps,
+} from '../../src/utils/security';
+import { generateOfficialDocNumber, normalizeTags } from '../../src/utils/docNumber';
+import { getDocumentLanguages, languageColumnValues, languagesForSave, languagesFromRow } from '../../src/utils/documentLanguages';
+import {
+  computeVersionDiff,
+  createVersionSnapshot,
+  revertDocumentToVersion,
+} from '../../src/utils/docVersions';
+import {
+  MAX_OFFICIAL_PDF_BASE64_LENGTH,
+  MAX_OFFICIAL_PDF_BYTES,
+  buildOfficialPdfKey,
+  buildOfficialTransmittalEmailHtml,
+  extractOfficialPdfArchive,
+  isValidPdfBytes,
+  isValidSha256Hex,
+  sanitizePdfPathSegment,
+} from '../../src/utils/officialPdf';
+import {
+  PASSWORD_RESET_TTL_MINUTES,
+  buildPasswordResetEmailHtml,
+  validateNewPassword,
+} from '../../src/utils/password';
+import { anonymizeMemberRecord, generateMemberLoginId, maskEmail, maskPhone } from '../../src/utils/privacy';
+
+interface D1PreparedStatement {
+  bind: (...values: unknown[]) => D1PreparedStatement;
+  first: <T = Record<string, unknown>>() => Promise<T | null>;
+  all: <T = Record<string, unknown>>() => Promise<{ results: T[] }>;
+  run: () => Promise<D1Result>;
+}
+
+interface D1Result {
+  success: boolean;
+  meta?: { changes?: number };
+}
+
+interface D1Database {
+  prepare: (query: string) => D1PreparedStatement;
+  batch: (statements: D1PreparedStatement[]) => Promise<D1Result[]>;
+}
+
+interface R2Bucket {
+  put: (
+    key: string,
+    value: ArrayBuffer | ReadableStream | string,
+    options?: { httpMetadata?: { contentType?: string } }
+  ) => Promise<unknown>;
+  get: (key: string) => Promise<{ body: ReadableStream; httpMetadata?: { contentType?: string } } | null>;
+}
+
+interface CloudflareEnv {
+  DB?: D1Database;
+  R2_DOCS?: R2Bucket;
+  APP_URL?: string;
+  ADMIN_LOGIN_ID?: string;
+  ADMIN_PASSCODE?: string;
+  SESSION_SECRET?: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
+}
+
+interface AuthSession extends AuthUser {
+  sessionVersion: number;
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function utf8ToBase64(str: string): string {
+  const bytes = enc.encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToUtf8(b64: string): string {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return dec.decode(bytes);
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fromHex(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function randomBase64Url(byteLen: number): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLen));
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function generateStrongPassword(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+  const bytes = crypto.getRandomValues(new Uint8Array(14));
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+async function hashPasswordPbkdf2(password: string, saltHex?: string): Promise<string> {
+  const salt = saltHex ? fromHex(saltHex) : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2$${toHex(salt)}$${toHex(new Uint8Array(derived))}`;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(value));
+  return toHex(new Uint8Array(digest));
+}
+
+async function verifyPasswordPbkdf2(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
+  const candidate = await hashPasswordPbkdf2(password, parts[1]);
+  return timingSafeEqualStr(candidate, stored);
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const aBytes = enc.encode(a);
+  const bBytes = enc.encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+async function signToken(payload: AuthSession & { exp: number }, secret: string): Promise<string> {
+  const body = utf8ToBase64(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(body));
+  return `${body}.${toHex(new Uint8Array(sig))}`;
+}
+
+async function verifyToken(token: string, secret: string): Promise<AuthSession | null> {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sigHex] = parts;
+  if (!body || !/^[0-9a-f]{64}$/i.test(sigHex)) return null;
+  try {
+    const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    const ok = await crypto.subtle.verify('HMAC', key, fromHex(sigHex) as BufferSource, enc.encode(body));
+    if (!ok) return null;
+    const parsed = JSON.parse(base64ToUtf8(body)) as AuthUser & {
+      exp?: number;
+      sessionVersion?: number;
+      mustChangePassword?: boolean;
+    };
+    if (
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now() ||
+      !Number.isSafeInteger(parsed.sessionVersion) ||
+      parsed.sessionVersion! < 0
+    ) return null;
+    return {
+      id: parsed.id,
+      loginId: parsed.loginId,
+      fullName: parsed.fullName,
+      role: parsed.role,
+      branchCode: parsed.branchCode,
+      branchName: parsed.branchName,
+      ...(typeof parsed.passwordManagedByEnv === 'boolean'
+        ? { passwordManagedByEnv: parsed.passwordManagedByEnv }
+        : {}),
+      ...(typeof parsed.mustChangePassword === 'boolean'
+        ? { mustChangePassword: parsed.mustChangePassword }
+        : {}),
+      sessionVersion: parsed.sessionVersion!,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function loadAdminSessionVersion(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare('SELECT value FROM system_config WHERE key = ?')
+    .bind('admin_session_version')
+    .first<{ value: string }>();
+  const version = Number(row?.value ?? 0);
+  return Number.isSafeInteger(version) && version >= 0 ? version : 0;
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(), geolocation=()',
+    },
+  });
+}
+
+function safeParseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+const DEFAULT_DESIGN: DocumentDesign = {
+  headerStyle: 'standard',
+  fontStyle: 'sans',
+  organizationTitle: '한국센터글로벌네트워크',
+  organizationSubtitle: 'KOREAN CENTER GLOBAL NETWORK',
+  addressLine: '서울특별시 종로구 · Jakarta Selatan, Indonesia',
+  contactLine: 'portal.koreancenter.net · secretariat@koreancenter.net',
+  showSeal: true,
+  showApprovalBox: true,
+  sealLabel: '한국센터글로벌네트워크 직인',
+  watermarkText: '',
+  density: 'standard',
+};
+
+// --- D1 Row <-> Domain Type Mappers (snake_case <-> camelCase) ---
+function rowToMember(r: Record<string, unknown>): Member {
+  return {
+    id: String(r.id),
+    loginId: String(r.login_id),
+    fullName: String(r.full_name),
+    email: String(r.email),
+    phone: String(r.phone || ''),
+    organization: String(r.organization),
+    branchCode: String(r.branch_code),
+    branchName: String(r.branch_name),
+    title: String(r.title || ''),
+    role: (
+      r.role === 'admin' || r.role === 'approver' || r.role === 'author' ? r.role : 'member'
+    ) as MemberRole,
+    status: (r.status === 'suspended' || r.status === 'anonymized' ? r.status : 'active') as MemberStatus,
+    jurisdiction: (r.jurisdiction === 'ID' || r.jurisdiction === 'GLOBAL' ? r.jurisdiction : 'KR') as Jurisdiction,
+    consentPipa: Boolean(r.consent_pipa),
+    consentUuPdp: Boolean(r.consent_uu_pdp),
+    consentCrossBorder: Boolean(r.consent_cross_border),
+    consentRecordedAt: String(r.consent_recorded_at),
+    retentionUntil: String(r.retention_until),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function rowToVersion(r: Record<string, unknown>): DocumentVersion {
+  return {
+    ...languagesFromRow(r),
+    id: String(r.id),
+    versionNumber: Number(r.version_number) || 1,
+    docNumber: String(r.doc_number),
+    title: String(r.title),
+    category: String(r.category),
+    senderName: String(r.sender_name),
+    senderOrg: String(r.sender_org),
+    recipientName: String(r.recipient_name),
+    recipientOrg: String(r.recipient_org),
+    recipientEmail: String(r.recipient_email || ''),
+    ccLine: String(r.cc_line || ''),
+    bodyHtml: String(r.body_html || ''),
+    securityLevel: (r.security_level || 'internal') as SecurityLevel,
+    status: (r.status || 'draft') as DocumentStatus,
+    design: safeParseJson<DocumentDesign>(r.design_json, DEFAULT_DESIGN),
+    savedBy: String(r.saved_by),
+    savedAt: String(r.saved_at),
+    changeSummary: String(r.change_summary || ''),
+    tags: safeParseJson<string[]>(r.tags_json, []),
+  };
+}
+
+function rowToDocument(r: Record<string, unknown>, versions: DocumentVersion[] = []): OfficialDocument {
+  const dispatches = safeParseJson<DispatchRecord[]>(r.dispatches_json, []);
+  const pdfArchive = extractOfficialPdfArchive(dispatches);
+  return {
+    ...languagesFromRow(r),
+    id: String(r.id),
+    docNumber: String(r.doc_number),
+    branchCode: String(r.branch_code),
+    direction: (r.direction === 'inbound' ? 'inbound' : 'outbound') as DocumentDirection,
+    category: String(r.category),
+    title: String(r.title),
+    senderName: String(r.sender_name),
+    senderOrg: String(r.sender_org),
+    recipientName: String(r.recipient_name),
+    recipientOrg: String(r.recipient_org),
+    recipientEmail: String(r.recipient_email || ''),
+    recipientMemberIds: safeParseJson<string[]>(r.recipient_member_ids_json, []),
+    ccLine: String(r.cc_line || ''),
+    bodyHtml: String(r.body_html || ''),
+    securityLevel: (r.security_level || 'internal') as SecurityLevel,
+    status: (r.status || 'draft') as DocumentStatus,
+    design: safeParseJson<DocumentDesign>(r.design_json, DEFAULT_DESIGN),
+    approvalSteps: safeParseJson<ApprovalStep[]>(r.approval_steps_json, []),
+    attachments: safeParseJson<AttachmentRef[]>(r.attachments_json, []),
+    dispatches,
+    tags: safeParseJson<string[]>(r.tags_json, []),
+    versions,
+    createdBy: String(r.created_by),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+    issuedAt: r.issued_at ? String(r.issued_at) : undefined,
+    verificationToken: extractVerificationToken(dispatches),
+    officialPdfKey: pdfArchive.officialPdfKey,
+    officialPdfSha256: pdfArchive.officialPdfSha256,
+  };
+}
+
+function rowToTemplate(r: Record<string, unknown>): DocumentTemplate {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    category: String(r.category),
+    description: String(r.description || ''),
+    defaultTitle: String(r.default_title),
+    bodyHtml: String(r.body_html || ''),
+    design: safeParseJson<DocumentDesign>(r.design_json, DEFAULT_DESIGN),
+    securityLevel: (r.security_level || 'internal') as SecurityLevel,
+    tags: safeParseJson<string[]>(r.tags_json, []),
+    isSystem: Boolean(r.is_system),
+    createdAt: String(r.created_at),
+  };
+}
+
+function rowToAudit(r: Record<string, unknown>): PrivacyAuditEntry {
+  return {
+    id: String(r.id),
+    actorLoginId: String(r.actor_login_id),
+    action: String(r.action) as PrivacyAuditEntry['action'],
+    targetId: String(r.target_id),
+    detail: String(r.detail),
+    jurisdiction: (r.jurisdiction === 'KR' || r.jurisdiction === 'ID' ? r.jurisdiction : 'GLOBAL') as Jurisdiction,
+    timestamp: String(r.timestamp),
+  };
+}
+
+function canAccessDocument(doc: OfficialDocument, user: AuthUser): boolean {
+  if (user.role === 'admin') return true;
+  if (doc.createdBy === user.loginId) return true;
+  if (doc.approvalSteps.some((s) => s.approverId === user.id)) return true;
+  if (doc.recipientMemberIds?.includes(user.id)) return true;
+  return doc.securityLevel === 'public' || doc.securityLevel === 'internal';
+}
+
+function canWriteDocuments(user: AuthUser): boolean {
+  return user.role === 'admin' || user.role === 'approver' || user.role === 'author';
+}
+
+function canMutateDocument(doc: OfficialDocument, user: AuthUser): boolean {
+  if (!canWriteDocuments(user)) return false;
+  return user.role === 'admin' || doc.createdBy === user.loginId;
+}
+
+async function loadMemberGroups(db: D1Database): Promise<MemberGroup[]> {
+  const row = await db
+    .prepare("SELECT value FROM system_config WHERE key = 'member_groups'")
+    .first<{ value: string }>();
+  if (row?.value) {
+    const parsed = safeParseJson<MemberGroup[]>(row.value, []);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.filter((g) => g && typeof g.code === 'string' && typeof g.name === 'string');
+    }
+  }
+  return DEFAULT_MEMBER_GROUPS.map((g) => ({ ...g }));
+}
+
+async function saveMemberGroups(db: D1Database, groups: MemberGroup[]): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO system_config (key, value, updated_at) VALUES ('member_groups', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+    )
+    .bind(JSON.stringify(groups), new Date().toISOString())
+    .run();
+}
+
+// Per-isolate sliding-window rate limiter for auth & share-link routes
+const rateBuckets = new Map<string, number[]>();
+function isRateLimited(bucketKey: string, maxAttempts: number, windowMs: number): boolean {
+  const now = Date.now();
+  const recent = (rateBuckets.get(bucketKey) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= maxAttempts) {
+    rateBuckets.set(bucketKey, recent);
+    return true;
+  }
+  recent.push(now);
+  rateBuckets.set(bucketKey, recent);
+  if (rateBuckets.size > 2000) {
+    for (const [k, list] of rateBuckets) {
+      if (list.every((ts) => now - ts >= windowMs)) rateBuckets.delete(k);
+    }
+  }
+  return false;
+}
+
+function getClientIp(request: Request): string {
+  return request.headers.get('CF-Connecting-IP') || 'unknown';
+}
+
+async function insertAudit(
+  db: D1Database,
+  entry: Omit<PrivacyAuditEntry, 'id' | 'timestamp'>
+): Promise<void> {
+  const id = `aud-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(3)))}`;
+  const timestamp = new Date().toISOString();
+  await db
+    .prepare(
+      'INSERT INTO privacy_audit_logs (id, actor_login_id, action, target_id, detail, jurisdiction, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    .bind(id, entry.actorLoginId, entry.action, entry.targetId, entry.detail, entry.jurisdiction, timestamp)
+    .run();
+}
+
+async function ensurePasswordResetTable(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        token_hash TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        login_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        used_at TEXT
+      )`
+    )
+    .run();
+}
+
+async function ensureDesignTables(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS design_section_presets (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL CHECK (type IN ('header', 'footer')),
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        html TEXT NOT NULL,
+        logo_asset_id TEXT,
+        logo_url TEXT,
+        logo_position TEXT DEFAULT 'left',
+        logo_height_px INTEGER DEFAULT 48,
+        show_divider INTEGER NOT NULL DEFAULT 1,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS design_assets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('logo', 'seal', 'stamp', 'background')),
+        data_url TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        width INTEGER,
+        height INTEGER,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`
+    )
+    .run();
+}
+
+function rowToDesignPreset(r: Record<string, unknown>): DesignSectionPreset {
+  return {
+    id: String(r.id),
+    type: r.type === 'footer' ? 'footer' : 'header',
+    name: String(r.name),
+    description: String(r.description || ''),
+    html: String(r.html || '<p></p>'),
+    logoAssetId: r.logo_asset_id ? String(r.logo_asset_id) : undefined,
+    logoUrl: r.logo_url ? String(r.logo_url) : undefined,
+    logoPosition:
+      r.logo_position === 'center' || r.logo_position === 'right' ? r.logo_position : 'left',
+    logoHeightPx: typeof r.logo_height_px === 'number' ? r.logo_height_px : Number(r.logo_height_px) || 48,
+    showDivider: r.show_divider !== 0,
+    isDefault: Boolean(r.is_default),
+    createdBy: String(r.created_by || 'kcn-admin'),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function rowToDesignAsset(r: Record<string, unknown>): DesignAsset {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    category: normalizeAssetCategory(r.category),
+    dataUrl: String(r.data_url),
+    mimeType: String(r.mime_type),
+    width: r.width != null ? Number(r.width) : undefined,
+    height: r.height != null ? Number(r.height) : undefined,
+    createdBy: String(r.created_by || 'kcn-admin'),
+    createdAt: String(r.created_at),
+  };
+}
+
+async function loadDesignLibrary(db: D1Database): Promise<DesignLibrary> {
+  await ensureDesignTables(db);
+  const existingPreset = await db.prepare('SELECT id FROM design_section_presets LIMIT 1').first();
+  if (!existingPreset) {
+    for (const preset of [...SEED_HEADER_PRESETS, ...SEED_FOOTER_PRESETS]) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO design_section_presets (
+            id, type, name, description, html, logo_asset_id, logo_url,
+            logo_position, logo_height_px, show_divider, is_default,
+            created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          preset.id,
+          preset.type,
+          preset.name,
+          preset.description,
+          preset.html,
+          preset.logoAssetId ?? null,
+          preset.logoUrl ?? null,
+          preset.logoPosition ?? 'left',
+          preset.logoHeightPx ?? (preset.type === 'header' ? 48 : 32),
+          preset.showDivider === false ? 0 : 1,
+          preset.isDefault ? 1 : 0,
+          preset.createdBy,
+          preset.createdAt,
+          preset.updatedAt
+        )
+        .run();
+    }
+  }
+  const [presetsRes, assetsRes, defaultRow] = await Promise.all([
+    db.prepare('SELECT * FROM design_section_presets ORDER BY updated_at DESC').all(),
+    db.prepare('SELECT * FROM design_assets ORDER BY created_at DESC').all(),
+    db.prepare("SELECT value FROM system_config WHERE key = 'default_document_design'").first<{ value: string }>(),
+  ]);
+  const allPresets = presetsRes.results.map(rowToDesignPreset);
+  const defaultDesign = defaultRow?.value
+    ? { ...DEFAULT_DOCUMENT_DESIGN, ...safeParseJson<Partial<DocumentDesign>>(defaultRow.value, {}) }
+    : { ...DEFAULT_DOCUMENT_DESIGN };
+  return {
+    headerPresets: allPresets.filter((p) => p.type === 'header'),
+    footerPresets: allPresets.filter((p) => p.type === 'footer'),
+    assets: assetsRes.results.map(rowToDesignAsset),
+    defaultDesign,
+  };
+}
+
+async function ensureDefaultTemplatesSeeded(db: D1Database): Promise<void> {
+  const existing = await db.prepare('SELECT id FROM document_templates LIMIT 1').first();
+  if (existing) return;
+  for (const tpl of SEED_TEMPLATES) {
+    await db
+      .prepare(
+        'INSERT OR IGNORE INTO document_templates (id, name, category, description, default_title, body_html, design_json, security_level, is_system, created_at, tags_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .bind(
+        tpl.id,
+        tpl.name,
+        tpl.category,
+        tpl.description,
+        tpl.defaultTitle,
+        tpl.bodyHtml,
+        JSON.stringify(tpl.design),
+        tpl.securityLevel,
+        tpl.isSystem ? 1 : 0,
+        tpl.createdAt,
+        JSON.stringify(tpl.tags ?? [])
+      )
+      .run();
+  }
+}
+
+async function insertVersionSnapshot(
+  db: D1Database,
+  documentId: string,
+  snapshot: DocumentVersion
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO document_versions (
+        id, document_id, version_number, doc_number, title, category,
+        sender_name, sender_org, recipient_name, recipient_org, recipient_email,
+        cc_line, body_html, security_level, status, design_json,
+        saved_by, saved_at, change_summary, tags_json,
+        default_lang, title_ko, content_ko, title_en, content_en, title_id, content_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      snapshot.id,
+      documentId,
+      snapshot.versionNumber,
+      snapshot.docNumber,
+      snapshot.title,
+      snapshot.category,
+      snapshot.senderName,
+      snapshot.senderOrg,
+      snapshot.recipientName,
+      snapshot.recipientOrg,
+      snapshot.recipientEmail,
+      snapshot.ccLine,
+      snapshot.bodyHtml,
+      snapshot.securityLevel,
+      snapshot.status,
+      JSON.stringify(snapshot.design),
+      snapshot.savedBy,
+      snapshot.savedAt,
+      snapshot.changeSummary,
+      JSON.stringify(snapshot.tags ?? []),
+      ...languageColumnValues(snapshot)
+    )
+    .run();
+}
+
+async function loadDocumentWithVersions(db: D1Database, docId: string): Promise<OfficialDocument | null> {
+  const row = await db.prepare('SELECT * FROM official_documents WHERE id = ?').bind(docId).first();
+  if (!row) return null;
+  const verRes = await db
+    .prepare('SELECT * FROM document_versions WHERE document_id = ? ORDER BY version_number DESC LIMIT 50')
+    .bind(docId)
+    .all();
+  return rowToDocument(row, verRes.results.map(rowToVersion));
+}
+
+async function loadAllDocumentsScoped(db: D1Database, user: AuthUser): Promise<OfficialDocument[]> {
+  const [docsRes, versRes] = await Promise.all([
+    db.prepare('SELECT * FROM official_documents ORDER BY updated_at DESC').all(),
+    db.prepare('SELECT * FROM document_versions ORDER BY version_number DESC').all(),
+  ]);
+  const versionsByDoc = new Map<string, DocumentVersion[]>();
+  for (const r of versRes.results) {
+    const docId = String(r.document_id);
+    const list = versionsByDoc.get(docId) || [];
+    if (list.length < 50) {
+      list.push(rowToVersion(r));
+      versionsByDoc.set(docId, list);
+    }
+  }
+  return docsRes.results
+    .map((r) => rowToDocument(r, versionsByDoc.get(String(r.id)) || []))
+    .filter((doc) => canAccessDocument(doc, user));
+}
+
+async function loadScopedAuditLogs(db: D1Database, user: AuthUser): Promise<PrivacyAuditEntry[]> {
+  const res =
+    user.role === 'admin'
+      ? await db.prepare('SELECT * FROM privacy_audit_logs ORDER BY timestamp DESC LIMIT 100').all()
+      : await db
+          .prepare('SELECT * FROM privacy_audit_logs WHERE actor_login_id = ? ORDER BY timestamp DESC LIMIT 50')
+          .bind(user.loginId)
+          .all();
+  return res.results.map(rowToAudit);
+}
+
+export async function onRequest(context: { request: Request; env: CloudflareEnv }): Promise<Response> {
+  const { request, env } = context;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+  const adminLoginId = (env.ADMIN_LOGIN_ID || 'kcn-admin').trim();
+
+  // Public health check
+  if (path === '/api/health' && method === 'GET') {
+    return json({
+      ok: true,
+      runtime: 'cloudflare-pages-d1-r2',
+      cookies: false,
+      bindings: { d1: Boolean(env.DB), r2: Boolean(env.R2_DOCS) },
+      sessionSecretConfigured: Boolean(env.SESSION_SECRET?.trim()),
+    });
+  }
+
+  if (!env.DB) {
+    return json(
+      { error: 'Cloudflare D1 binding (DB) is not configured. Provision D1 and bind it in wrangler.toml.' },
+      503
+    );
+  }
+  const db = env.DB;
+  const secret = env.SESSION_SECRET?.trim();
+  if (!secret) {
+    return json({ error: 'SESSION_SECRET is not configured for this deployment.' }, 503);
+  }
+
+  // Auth status
+  if (path === '/api/auth/status' && method === 'GET') {
+    const existing = await db
+      .prepare('SELECT value FROM system_config WHERE key = ?')
+      .bind('admin_password_hash')
+      .first<{ value: string }>();
+    return json({
+      initialized: Boolean(env.ADMIN_PASSCODE?.trim() || existing?.value),
+      adminLoginId,
+      runtime: 'cloudflare-pages-d1-r2',
+    });
+  }
+
+  // One-time admin bootstrap when ADMIN_PASSCODE env is not configured
+  if (path === '/api/auth/bootstrap' && method === 'POST') {
+    if (isRateLimited(`bootstrap:${getClientIp(request)}`, 10, 5 * 60 * 1000)) {
+      return json({ error: 'Too many attempts. Please try again shortly.' }, 429);
+    }
+    if (env.ADMIN_PASSCODE?.trim()) {
+      return json({ error: 'Admin credential is already configured via environment secret.' }, 409);
+    }
+    const existing = await db
+      .prepare('SELECT value FROM system_config WHERE key = ?')
+      .bind('admin_password_hash')
+      .first<{ value: string }>();
+    if (existing?.value) {
+      return json({ error: 'Administrator already initialized.' }, 409);
+    }
+    const body = (await request.json().catch(() => ({}))) as { password?: string };
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (password.length < 8 || password.length > 128) {
+      return json({ error: 'Password must be between 8 and 128 characters.' }, 400);
+    }
+    const hash = await hashPasswordPbkdf2(password);
+    await db
+      .prepare('INSERT INTO system_config (key, value, updated_at) VALUES (?, ?, ?)')
+      .bind('admin_password_hash', hash, new Date().toISOString())
+      .run();
+    await ensureDefaultTemplatesSeeded(db);
+
+    const user: AuthUser = {
+      id: 'admin-root',
+      loginId: adminLoginId,
+      fullName: '한국센터 중앙관리자',
+      role: 'admin',
+      branchCode: 'HQ',
+      branchName: '서울 본부',
+    };
+    const token = await signToken({
+      ...user,
+      sessionVersion: await loadAdminSessionVersion(db),
+      exp: Date.now() + 1000 * 60 * 60 * 12,
+    }, secret);
+    return json({ token, user });
+  }
+
+  // Sign in (Admin or Admin-Issued Member)
+  if (path === '/api/auth/login' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as { loginId?: string; password?: string };
+    const loginId = typeof body.loginId === 'string' ? body.loginId.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (password.length > 128) {
+      return json({ error: 'Invalid credentials.' }, 400);
+    }
+    if (isRateLimited(`login:${getClientIp(request)}:${loginId.toLowerCase()}`, 15, 5 * 60 * 1000)) {
+      return json({ error: 'Too many sign-in attempts. Please wait a few minutes.' }, 429);
+    }
+    if (!loginId || !password) return json({ error: 'Missing credentials.' }, 400);
+
+    if (loginId === adminLoginId) {
+      let valid = false;
+      const configuredPasscode = env.ADMIN_PASSCODE?.trim();
+      if (configuredPasscode) {
+        valid = timingSafeEqualStr(password, configuredPasscode);
+      } else {
+        const stored = await db
+          .prepare('SELECT value FROM system_config WHERE key = ?')
+          .bind('admin_password_hash')
+          .first<{ value: string }>();
+        if (stored?.value) valid = await verifyPasswordPbkdf2(password, stored.value);
+      }
+      if (!valid) return json({ error: 'Invalid credentials.' }, 401);
+      const user: AuthUser = {
+        id: 'admin-root',
+        loginId: adminLoginId,
+        fullName: '한국센터 중앙관리자',
+        role: 'admin',
+        branchCode: 'HQ',
+        branchName: '서울 본부',
+        passwordManagedByEnv: Boolean(configuredPasscode),
+      };
+      const token = await signToken({
+        ...user,
+        sessionVersion: await loadAdminSessionVersion(db),
+        exp: Date.now() + 1000 * 60 * 60 * 12,
+      }, secret);
+      return json({ token, user });
+    }
+
+    const row = await db
+      .prepare('SELECT * FROM members WHERE login_id = ? AND status = ?')
+      .bind(loginId, 'active')
+      .first<Record<string, unknown>>();
+    const storedHash = typeof row?.password_hash === 'string' ? row.password_hash : '';
+    if (!row || !storedHash || !(await verifyPasswordPbkdf2(password, storedHash))) {
+      return json({ error: 'Invalid credentials.' }, 401);
+    }
+    const member = rowToMember(row);
+    const user: AuthUser = {
+      id: member.id,
+      loginId: member.loginId,
+      fullName: member.fullName,
+      role: member.role,
+      branchCode: member.branchCode,
+      branchName: member.branchName,
+      mustChangePassword: Boolean(row.must_change_password),
+    };
+    const token = await signToken({
+      ...user,
+      sessionVersion: Number(row.auth_version ?? 0),
+      mustChangePassword: Boolean(row.must_change_password),
+      exp: Date.now() + 1000 * 60 * 60 * 12,
+    }, secret);
+    return json({ token, user });
+  }
+
+  // Request password reset (Public — strictly non-enumerating, stores SHA-256 hash only)
+  if (path === '/api/auth/forgot-password' && method === 'POST') {
+    const clientIp = getClientIp(request);
+    const body = (await request.json().catch(() => ({}))) as { loginId?: string; email?: string };
+    const loginId = typeof body.loginId === 'string' ? body.loginId.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+    if (
+      isRateLimited(`forgot-ip:${clientIp}`, 10, 15 * 60 * 1000) ||
+      isRateLimited(`forgot-acct:${clientIp}:${loginId.toLowerCase()}`, 5, 15 * 60 * 1000)
+    ) {
+      return json({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
+    }
+
+    if (!loginId || loginId.length > 64 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
+      return json({ error: '유효한 로그인 아이디와 등록된 이메일 주소를 입력해 주세요.' }, 400);
+    }
+
+    await ensurePasswordResetTable(db);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    await db
+      .prepare('DELETE FROM password_reset_tokens WHERE expires_at <= ? OR used_at IS NOT NULL')
+      .bind(nowIso)
+      .run();
+
+    const row = await db
+      .prepare('SELECT * FROM members WHERE LOWER(login_id) = ? AND LOWER(email) = ? AND status = ?')
+      .bind(loginId.toLowerCase(), email, 'active')
+      .first<Record<string, unknown>>();
+
+    if (row) {
+      const member = rowToMember(row);
+      await db.prepare('DELETE FROM password_reset_tokens WHERE member_id = ?').bind(member.id).run();
+
+      const rawToken = randomBase64Url(24);
+      const tokenHash = await sha256Hex(rawToken);
+      const expiresAt = new Date(nowMs + PASSWORD_RESET_TTL_MINUTES * 60 * 1000).toISOString();
+
+      await db
+        .prepare(
+          'INSERT INTO password_reset_tokens (token_hash, member_id, login_id, expires_at, created_at, used_at) VALUES (?, ?, ?, ?, ?, NULL)'
+        )
+        .bind(tokenHash, member.id, member.loginId, expiresAt, nowIso)
+        .run();
+
+      await insertAudit(db, {
+        actorLoginId: member.loginId,
+        action: 'password_reset_requested',
+        targetId: member.id,
+        detail: `Password reset requested for ${member.loginId}`,
+        jurisdiction: member.jurisdiction,
+      });
+
+      const resendApiKey = env.RESEND_API_KEY?.trim();
+      if (resendApiKey) {
+        const mailFrom = env.MAIL_FROM?.trim() || 'KCN Secretariat <official@koreancenter.net>';
+        const appOrigin = resolveSafeAppOrigin(env.APP_URL, url.origin);
+        const resetUrl = `${appOrigin}/#/reset-password/${encodeURIComponent(rawToken)}`;
+        const html = buildPasswordResetEmailHtml({
+          fullName: member.fullName,
+          loginId: member.loginId,
+          resetUrl,
+          resetToken: rawToken,
+          expiresMinutes: PASSWORD_RESET_TTL_MINUTES,
+        });
+        try {
+          await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: mailFrom,
+              to: [member.email],
+              subject: '[KCN Portal] 비밀번호 재설정 안내 / Password Reset',
+              html,
+            }),
+          });
+        } catch {
+          // Do not expose mail transport details or account existence
+        }
+      }
+    }
+
+    return json({ ok: true, expiresInMinutes: PASSWORD_RESET_TTL_MINUTES });
+  }
+
+  // Complete password reset using single-use token (Public)
+  if (path === '/api/auth/reset-password' && method === 'POST') {
+    const clientIp = getClientIp(request);
+    if (isRateLimited(`reset-pw:${clientIp}`, 10, 15 * 60 * 1000)) {
+      return json({ error: '시도 횟수가 초과되었습니다. 잠시 후 다시 시도해 주세요.' }, 429);
+    }
+
+    const body = (await request.json().catch(() => ({}))) as { token?: string; newPassword?: string };
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!token || !/^[A-Za-z0-9_-]{16,128}$/.test(token)) {
+      return json({ error: '유효하지 않거나 만료된 비밀번호 재설정 코드입니다.' }, 400);
+    }
+
+    const validation = validateNewPassword(newPassword);
+    if (!validation.ok) {
+      return json(
+        {
+          error:
+            validation.code === 'max_length'
+              ? '비밀번호는 최대 128자까지 설정할 수 있습니다.'
+              : '비밀번호는 8자 이상이어야 합니다.',
+        },
+        400
+      );
+    }
+
+    await ensurePasswordResetTable(db);
+    const tokenHash = await sha256Hex(token);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const record = await db
+      .prepare('SELECT * FROM password_reset_tokens WHERE token_hash = ?')
+      .bind(tokenHash)
+      .first<Record<string, unknown>>();
+
+    if (
+      !record ||
+      record.used_at ||
+      new Date(String(record.expires_at)).getTime() <= nowMs
+    ) {
+      return json({ error: '유효하지 않거나 만료된 비밀번호 재설정 코드입니다.' }, 400);
+    }
+
+    const memberRow = await db
+      .prepare('SELECT * FROM members WHERE id = ? AND status = ?')
+      .bind(String(record.member_id), 'active')
+      .first<Record<string, unknown>>();
+
+    if (!memberRow) {
+      await db.prepare('DELETE FROM password_reset_tokens WHERE token_hash = ?').bind(tokenHash).run();
+      return json({ error: '유효하지 않거나 만료된 비밀번호 재설정 코드입니다.' }, 400);
+    }
+
+    const member = rowToMember(memberRow);
+    const passwordHash = await hashPasswordPbkdf2(newPassword);
+
+    const resetResults = await db.batch([
+      db
+        .prepare(
+          `UPDATE members
+           SET password_hash = ?, must_change_password = 0,
+               auth_version = auth_version + 1, updated_at = ?
+           WHERE id = ? AND status = 'active'
+             AND EXISTS (
+               SELECT 1 FROM password_reset_tokens
+               WHERE token_hash = ? AND member_id = ?
+                 AND used_at IS NULL AND expires_at > ?
+             )`
+        )
+        .bind(passwordHash, nowIso, member.id, tokenHash, member.id, nowIso),
+      db.prepare('DELETE FROM password_reset_tokens WHERE token_hash = ?').bind(tokenHash),
+    ]);
+
+    if (Number(resetResults[0]?.meta?.changes ?? 0) !== 1) {
+      return json({ error: '유효하지 않거나 만료된 비밀번호 재설정 코드입니다.' }, 400);
+    }
+
+    await insertAudit(db, {
+      actorLoginId: member.loginId,
+      action: 'password_reset_completed',
+      targetId: member.id,
+      detail: `Password reset completed via recovery token for ${member.loginId}`,
+      jurisdiction: member.jurisdiction,
+    });
+
+    return json({ ok: true, loginId: member.loginId });
+  }
+
+  // Public Secure Share Link Viewer
+  const shareMatch = /^\/api\/share\/([A-Za-z0-9_-]+)\/access$/.exec(path);
+  if (shareMatch && method === 'POST') {
+    const token = shareMatch[1];
+    if (isRateLimited(`share:${getClientIp(request)}:${token.slice(0, 24)}`, 20, 5 * 60 * 1000)) {
+      return json({ error: 'Too many passcode attempts. Please wait a few minutes.' }, 429);
+    }
+    const record = await db
+      .prepare('SELECT * FROM share_links WHERE token = ?')
+      .bind(token)
+      .first<Record<string, unknown>>();
+    if (!record) return json({ error: 'Invalid or revoked share link.' }, 404);
+    const expiresAt = String(record.expires_at);
+    if (new Date(expiresAt).getTime() < Date.now()) {
+      return json({ error: 'Share link has expired.' }, 410);
+    }
+    const passcodeHash = typeof record.passcode_hash === 'string' ? record.passcode_hash : '';
+    if (passcodeHash) {
+      const body = (await request.json().catch(() => ({}))) as { passcode?: string };
+      const passcode = typeof body.passcode === 'string' ? body.passcode : '';
+      if (!passcode) {
+        return json({ requiresPasscode: true, token, expiresAt }, 200);
+      }
+      if (passcode.length > 128 || !(await verifyPasswordPbkdf2(passcode, passcodeHash))) {
+        return json({ requiresPasscode: true, error: 'Incorrect passcode.' }, 401);
+      }
+    }
+    const doc = await loadDocumentWithVersions(db, String(record.document_id));
+    if (!doc) return json({ error: 'Document no longer exists.' }, 404);
+    await db
+      .prepare('UPDATE share_links SET views_count = views_count + 1 WHERE token = ?')
+      .bind(token)
+      .run();
+
+    const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+    return json({
+      token,
+      docNumber: doc.docNumber,
+      title: doc.title,
+      ...getDocumentLanguages(doc),
+      senderName: doc.senderName,
+      senderOrg: doc.senderOrg,
+      recipientName: doc.recipientName,
+      recipientOrg: doc.recipientOrg,
+      ccLine: doc.ccLine,
+      issuedAt: doc.issuedAt || doc.updatedAt,
+      status: doc.status,
+      verificationToken: extractVerificationToken(doc.dispatches, doc.verificationToken) || token,
+      officialPdfKey: pdfArchive.officialPdfKey,
+      officialPdfSha256: pdfArchive.officialPdfSha256,
+      hasArchivedPdf: Boolean(pdfArchive.officialPdfKey),
+      securityLevel: doc.securityLevel,
+      bodyHtml: doc.bodyHtml,
+      design: doc.design,
+      approvalSteps: doc.approvalSteps,
+      disableDownload: Boolean(record.disable_download),
+      expiresAt,
+    });
+  }
+
+  // Public Secure Share Link Archived PDF Download (enforces expiry, passcode, and disableDownload)
+  const sharePdfMatch = /^\/api\/share\/([A-Za-z0-9_-]+)\/pdf$/.exec(path);
+  if (sharePdfMatch && method === 'POST') {
+    const token = sharePdfMatch[1];
+    if (isRateLimited(`share-pdf:${getClientIp(request)}:${token.slice(0, 24)}`, 20, 5 * 60 * 1000)) {
+      return json({ error: 'Too many download attempts. Please wait a few minutes.' }, 429);
+    }
+    const record = await db
+      .prepare('SELECT * FROM share_links WHERE token = ?')
+      .bind(token)
+      .first<Record<string, unknown>>();
+    if (!record) return json({ error: 'Invalid or revoked share link.' }, 404);
+    if (new Date(String(record.expires_at)).getTime() < Date.now()) {
+      return json({ error: 'Share link has expired.' }, 410);
+    }
+    if (Boolean(record.disable_download)) {
+      return json({ error: 'PDF download is disabled for this controlled share link.' }, 403);
+    }
+    const passcodeHash = typeof record.passcode_hash === 'string' ? record.passcode_hash : '';
+    if (passcodeHash) {
+      const body = (await request.json().catch(() => ({}))) as { passcode?: string };
+      const passcode = typeof body.passcode === 'string' ? body.passcode : '';
+      if (!passcode || passcode.length > 128 || !(await verifyPasswordPbkdf2(passcode, passcodeHash))) {
+        return json({ error: 'Valid passcode required.' }, 401);
+      }
+    }
+    if (!env.R2_DOCS) {
+      return json({ error: 'Cloudflare R2 binding (R2_DOCS) is not configured.' }, 503);
+    }
+    const doc = await loadDocumentWithVersions(db, String(record.document_id));
+    if (!doc) return json({ error: 'Document no longer exists.' }, 404);
+    const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+    if (!pdfArchive.officialPdfKey) {
+      return json({ error: 'Archived official PDF not found for this document.' }, 404);
+    }
+    const obj = await env.R2_DOCS.get(pdfArchive.officialPdfKey);
+    if (!obj) {
+      return json({ error: 'Archived official PDF object is unavailable in R2.' }, 404);
+    }
+    const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
+    return new Response(obj.body, {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${safeFileName}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  // --- Protected routes below require Authorization: Bearer ---
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const user = bearer ? await verifyToken(bearer, secret) : null;
+  if (!user) {
+    return json({ error: 'Authentication required.' }, 401);
+  }
+  if (user.id === 'admin-root') {
+    if (user.sessionVersion !== (await loadAdminSessionVersion(db))) {
+      return json({ error: 'Authentication required.' }, 401);
+    }
+  } else {
+    const currentAccount = await db
+      .prepare('SELECT login_id, role, status, auth_version, must_change_password FROM members WHERE id = ?')
+      .bind(user.id)
+      .first<{
+        login_id: string;
+        role: MemberRole;
+        status: MemberStatus;
+        auth_version: number;
+        must_change_password: number;
+      }>();
+    if (
+      !currentAccount ||
+      currentAccount.status !== 'active' ||
+      currentAccount.login_id !== user.loginId ||
+      currentAccount.role !== user.role ||
+      Number(currentAccount.auth_version ?? 0) !== user.sessionVersion ||
+      Boolean(currentAccount.must_change_password) !== Boolean(user.mustChangePassword)
+    ) {
+      return json({ error: 'Authentication required.' }, 401);
+    }
+    if (user.mustChangePassword && path !== '/api/auth/change-password') {
+      return json({ error: 'You must change your temporary password before continuing.' }, 403);
+    }
+  }
+  const isAdmin = user.role === 'admin';
+
+  // Change own password (Authenticated — verifies current password)
+  if (path === '/api/auth/change-password' && method === 'POST') {
+    if (isRateLimited(`change-pw:${getClientIp(request)}:${user.loginId.toLowerCase()}`, 10, 5 * 60 * 1000)) {
+      return json({ error: '비밀번호 변경 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (!currentPassword) {
+      return json({ error: '현재 비밀번호를 입력해 주세요.' }, 400);
+    }
+
+    const validation = validateNewPassword(newPassword, currentPassword);
+    if (!validation.ok) {
+      const msg =
+        validation.code === 'same_as_current'
+          ? '새 비밀번호는 현재 비밀번호와 달라야 합니다.'
+          : validation.code === 'max_length'
+          ? '비밀번호는 최대 128자까지 설정할 수 있습니다.'
+          : '비밀번호는 8자 이상이어야 합니다.';
+      return json({ error: msg }, 400);
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (user.id === 'admin-root') {
+      if (env.ADMIN_PASSCODE?.trim()) {
+        return json(
+          {
+            error:
+              '관리자 비밀번호는 서버 환경 변수(ADMIN_PASSCODE)로 관리되고 있어 포털에서 변경할 수 없습니다.',
+          },
+          409
+        );
+      }
+      const stored = await db
+        .prepare('SELECT value FROM system_config WHERE key = ?')
+        .bind('admin_password_hash')
+        .first<{ value: string }>();
+      if (!stored?.value || !(await verifyPasswordPbkdf2(currentPassword, stored.value))) {
+        return json({ error: '현재 비밀번호가 올바르지 않습니다.' }, 401);
+      }
+      const nextHash = await hashPasswordPbkdf2(newPassword);
+      await db
+        .prepare(
+          "INSERT INTO system_config (key, value, updated_at) VALUES ('admin_password_hash', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        )
+        .bind(nextHash, nowIso)
+        .run();
+      const nextSessionVersion = user.sessionVersion + 1;
+      await db
+        .prepare(
+          "INSERT INTO system_config (key, value, updated_at) VALUES ('admin_session_version', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        )
+        .bind(String(nextSessionVersion), nowIso)
+        .run();
+      await insertAudit(db, {
+        actorLoginId: user.loginId,
+        action: 'password_changed',
+        targetId: user.id,
+        detail: `Administrator ${user.loginId} changed account password`,
+        jurisdiction: 'GLOBAL',
+      });
+      const refreshedUser: AuthUser = { ...user, passwordManagedByEnv: false };
+      const token = await signToken({
+        ...refreshedUser,
+        sessionVersion: nextSessionVersion,
+        exp: Date.now() + 1000 * 60 * 60 * 12,
+      }, secret);
+      return json({ ok: true, token });
+    }
+
+    const row = await db
+      .prepare('SELECT * FROM members WHERE id = ? AND status = ?')
+      .bind(user.id, 'active')
+      .first<Record<string, unknown>>();
+    const storedHash = typeof row?.password_hash === 'string' ? row.password_hash : '';
+    if (!row || !storedHash) {
+      return json({ error: '활성 회원 계정을 찾을 수 없습니다.' }, 404);
+    }
+    if (!(await verifyPasswordPbkdf2(currentPassword, storedHash))) {
+      return json({ error: '현재 비밀번호가 올바르지 않습니다.' }, 401);
+    }
+
+    const member = rowToMember(row);
+    const nextHash = await hashPasswordPbkdf2(newPassword);
+    await db
+      .prepare('UPDATE members SET password_hash = ?, must_change_password = 0, auth_version = auth_version + 1, updated_at = ? WHERE id = ?')
+      .bind(nextHash, nowIso, member.id)
+      .run();
+    await ensurePasswordResetTable(db);
+    await db.prepare('DELETE FROM password_reset_tokens WHERE member_id = ?').bind(member.id).run();
+    await insertAudit(db, {
+      actorLoginId: member.loginId,
+      action: 'password_changed',
+      targetId: member.id,
+      detail: `Member ${member.loginId} changed account password`,
+      jurisdiction: member.jurisdiction,
+    });
+    const token = await signToken({
+      ...user,
+      mustChangePassword: false,
+      sessionVersion: user.sessionVersion + 1,
+      exp: Date.now() + 1000 * 60 * 60 * 12,
+    }, secret);
+    return json({ ok: true, token });
+  }
+
+  // Role-scoped D1 bootstrap snapshot (camelCase mapped)
+  if (path === '/api/bootstrap' && method === 'GET') {
+    await ensureDefaultTemplatesSeeded(db);
+    const [groups, membersRes, docs, tplRes, designLibrary, auditLogs] = await Promise.all([
+      loadMemberGroups(db),
+      db.prepare('SELECT * FROM members ORDER BY created_at DESC').all(),
+      loadAllDocumentsScoped(db, user),
+      db.prepare('SELECT * FROM document_templates ORDER BY created_at DESC').all(),
+      loadDesignLibrary(db),
+      loadScopedAuditLogs(db, user),
+    ]);
+    const isMemberManager = isAdmin || user.role === 'author';
+    const members = membersRes.results.map(rowToMember).map((m) =>
+      isMemberManager || m.id === user.id || m.status === 'anonymized'
+        ? m
+        : { ...m, email: maskEmail(m.email), phone: maskPhone(m.phone) }
+    );
+    return json({
+      groups,
+      members,
+      documents: docs,
+      templates: tplRes.results.map(rowToTemplate),
+      designLibrary,
+      auditLogs,
+    });
+  }
+
+  const canManageMembers = isAdmin || user.role === 'author';
+
+  // Member Groups: Create or Update (Admin & Author)
+  if (path === '/api/groups' && method === 'POST') {
+    if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const code = String(b.code || '').trim().toUpperCase();
+    const name = String(b.name || '').trim();
+    if (!/^[A-Z0-9_-]{2,10}$/.test(code)) {
+      return json({ error: '그룹 코드는 영문/숫자 2~10자여야 합니다.' }, 400);
+    }
+    if (!name || name.length > 40) {
+      return json({ error: '그룹명을 1~40자로 입력해 주세요.' }, 400);
+    }
+    const groups = await loadMemberGroups(db);
+    const existingIdx = groups.findIndex((g) => g.code === code);
+    if (existingIdx >= 0) {
+      groups[existingIdx] = { code, name };
+      await db
+        .prepare('UPDATE members SET branch_name = ?, updated_at = ? WHERE branch_code = ?')
+        .bind(name, new Date().toISOString(), code)
+        .run();
+    } else {
+      groups.push({ code, name });
+    }
+    await saveMemberGroups(db, groups);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'group_updated',
+      targetId: code,
+      detail: `${existingIdx >= 0 ? 'Updated' : 'Created'} member group ${code} (${name})`,
+      jurisdiction: 'GLOBAL',
+    });
+    return json({ groups, group: { code, name } }, existingIdx >= 0 ? 200 : 201);
+  }
+
+  // Member Groups: Delete (Admin & Author, unused only)
+  const groupDeleteMatch = /^\/api\/groups\/([^/]+)$/.exec(path);
+  if (groupDeleteMatch && method === 'DELETE') {
+    if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
+    const code = decodeURIComponent(groupDeleteMatch[1]).trim().toUpperCase();
+    const groups = await loadMemberGroups(db);
+    if (groups.length <= 1) {
+      return json({ error: '최소 1개 이상의 회원 그룹이 필요합니다.' }, 400);
+    }
+    const idx = groups.findIndex((g) => g.code === code);
+    if (idx === -1) {
+      return json({ error: '회원 그룹을 찾을 수 없습니다.' }, 404);
+    }
+    const activeAssigned = await db
+      .prepare("SELECT id FROM members WHERE branch_code = ? AND status != 'anonymized' LIMIT 1")
+      .bind(code)
+      .first();
+    if (activeAssigned) {
+      return json({ error: '소속 회원이 있는 그룹은 삭제할 수 없습니다.' }, 409);
+    }
+    const [removed] = groups.splice(idx, 1);
+    await saveMemberGroups(db, groups);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'group_deleted',
+      targetId: removed.code,
+      detail: `Deleted member group ${removed.code} (${removed.name})`,
+      jurisdiction: 'GLOBAL',
+    });
+    return json({ groups });
+  }
+
+  // Members: Create & issue one-time password (Admin & Author; only Admin can create Admin accounts)
+  if (path === '/api/members' && method === 'POST') {
+    if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const fullName = String(b.fullName || '').trim();
+    const email = String(b.email || '').trim();
+    const organization = String(b.organization || '').trim();
+    const branchCode =
+      String(b.branchCode || 'HQ').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10) || 'HQ';
+    const branchName = String(b.branchName || '서울 본부').trim();
+    if (!fullName || !email || !organization) {
+      return json({ error: 'Full name, email, and organization are required.' }, 400);
+    }
+
+    const requestedRole = (
+      b.role === 'admin' || b.role === 'approver' || b.role === 'author' ? b.role : 'member'
+    ) as MemberRole;
+    if (requestedRole !== 'member' && !isAdmin) {
+      return json({ error: '관리자 및 결재자 권한 계정은 관리자만 발급할 수 있습니다.' }, 403);
+    }
+
+    const existingLoginRows = await db.prepare('SELECT login_id FROM members').all<{ login_id: string }>();
+    const existingLoginIds = existingLoginRows.results.map((r) => r.login_id);
+    const customLoginId = typeof b.loginId === 'string' ? b.loginId.trim().toLowerCase() : '';
+    const loginId =
+      customLoginId && /^[a-z0-9._-]{3,32}$/.test(customLoginId) && !existingLoginIds.includes(customLoginId)
+        ? customLoginId
+        : generateMemberLoginId(branchCode, existingLoginIds);
+
+    const tempPassword = generateStrongPassword();
+    const passwordHash = await hashPasswordPbkdf2(tempPassword);
+    const now = new Date().toISOString();
+    const retentionDate = new Date(Date.now() + 1000 * 60 * 60 * 24 * 365 * 3).toISOString().slice(0, 10);
+
+    const currentGroups = await loadMemberGroups(db);
+    const matchedGroup = currentGroups.find((g) => g.code === branchCode);
+    const resolvedGroupName = matchedGroup?.name || branchName;
+
+    const member: Member = {
+      id: `mem-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+      loginId,
+      fullName,
+      email,
+      phone: String(b.phone || '').trim(),
+      organization,
+      branchCode,
+      branchName: resolvedGroupName,
+      title: String(b.title || '').trim(),
+      role: requestedRole,
+      status: 'active',
+      jurisdiction: (b.jurisdiction === 'ID' || b.jurisdiction === 'GLOBAL' ? b.jurisdiction : 'KR') as Jurisdiction,
+      consentPipa: Boolean(b.consentPipa),
+      consentUuPdp: Boolean(b.consentUuPdp),
+      consentCrossBorder: Boolean(b.consentCrossBorder),
+      consentRecordedAt: now,
+      retentionUntil: retentionDate,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await db
+      .prepare(
+        `INSERT INTO members (
+          id, login_id, password_hash, must_change_password, full_name, email, phone, organization,
+          branch_code, branch_name, title, role, status, jurisdiction,
+          consent_pipa, consent_uu_pdp, consent_cross_border,
+          consent_recorded_at, retention_until, created_at, updated_at
+        ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        member.id,
+        member.loginId,
+        passwordHash,
+        member.fullName,
+        member.email,
+        member.phone,
+        member.organization,
+        member.branchCode,
+        member.branchName,
+        member.title,
+        member.role,
+        member.status,
+        member.jurisdiction,
+        member.consentPipa ? 1 : 0,
+        member.consentUuPdp ? 1 : 0,
+        member.consentCrossBorder ? 1 : 0,
+        member.consentRecordedAt,
+        member.retentionUntil,
+        member.createdAt,
+        member.updatedAt
+      )
+      .run();
+
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'member_created',
+      targetId: member.id,
+      detail: `Issued account ${loginId} (${member.branchCode})`,
+      jurisdiction: member.jurisdiction,
+    });
+
+    return json({ member, issuedCredentials: { loginId, temporaryPassword: tempPassword } }, 201);
+  }
+
+  // Members: Reset password (Admin & Author; non-admin cannot reset admin accounts)
+  const resetPwMatch = /^\/api\/members\/([^/]+)\/reset-password$/.exec(path);
+  if (resetPwMatch && method === 'POST') {
+    if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
+    const memberId = decodeURIComponent(resetPwMatch[1]);
+    const row = await db.prepare('SELECT * FROM members WHERE id = ?').bind(memberId).first();
+    if (!row || row.status === 'anonymized') {
+      return json({ error: 'Active member not found.' }, 404);
+    }
+    const member = rowToMember(row);
+    if (member.role !== 'member' && !isAdmin) {
+      return json({ error: '관리자 및 결재자 계정의 비밀번호는 관리자만 재발급할 수 있습니다.' }, 403);
+    }
+    const tempPassword = generateStrongPassword();
+    const passwordHash = await hashPasswordPbkdf2(tempPassword);
+    await db
+      .prepare('UPDATE members SET password_hash = ?, must_change_password = 1, auth_version = auth_version + 1, updated_at = ? WHERE id = ?')
+      .bind(passwordHash, new Date().toISOString(), member.id)
+      .run();
+    await ensurePasswordResetTable(db);
+    await db.prepare('DELETE FROM password_reset_tokens WHERE member_id = ?').bind(member.id).run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'password_reset',
+      targetId: member.id,
+      detail: `Re-issued temporary password for ${member.loginId}`,
+      jurisdiction: member.jurisdiction,
+    });
+    return json({ issuedCredentials: { loginId: member.loginId, temporaryPassword: tempPassword } });
+  }
+
+  // Members: Anonymize record (Admin & Author; non-admin cannot anonymize admin accounts)
+  const anonMatch = /^\/api\/members\/([^/]+)\/anonymize$/.exec(path);
+  if (anonMatch && method === 'POST') {
+    if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
+    const memberId = decodeURIComponent(anonMatch[1]);
+    const row = await db.prepare('SELECT * FROM members WHERE id = ?').bind(memberId).first();
+    if (!row) return json({ error: 'Member not found.' }, 404);
+    const original = rowToMember(row);
+    if (original.role !== 'member' && !isAdmin) {
+      return json({ error: '관리자 및 결재자 계정은 관리자만 파기(익명화)할 수 있습니다.' }, 403);
+    }
+    const anonymized = anonymizeMemberRecord(original, new Date().toISOString());
+    await db
+      .prepare(
+        `UPDATE members
+         SET password_hash = '', must_change_password = 0, auth_version = auth_version + 1,
+             full_name = ?, email = ?, phone = ?, title = ?, status = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(
+        anonymized.fullName,
+        anonymized.email,
+        anonymized.phone,
+        anonymized.title,
+        anonymized.status,
+        anonymized.updatedAt,
+        original.id
+      )
+      .run();
+    await ensurePasswordResetTable(db);
+    await db.prepare('DELETE FROM password_reset_tokens WHERE member_id = ?').bind(original.id).run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'member_anonymized',
+      targetId: original.id,
+      detail: `Anonymized PII for ${original.loginId} per PIPA / UU PDP erasure request`,
+      jurisdiction: original.jurisdiction,
+    });
+    return json({ member: anonymized });
+  }
+
+  // Privacy audit log entry
+  if (path === '/api/privacy/audit' && method === 'POST') {
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const action = b.action === 'pii_unmasked' ? 'pii_unmasked' : 'data_exported';
+    const targetId = String(b.targetId || 'roster').slice(0, 64);
+    const detail = String(b.detail || '').slice(0, 240);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action,
+      targetId,
+      detail,
+      jurisdiction: 'GLOBAL',
+    });
+    const auditLogs = await loadScopedAuditLogs(db, user);
+    return json({ auditLogs });
+  }
+
+  // Documents: Bulk Archive / Delete
+  if (path === '/api/documents/bulk' && method === 'POST') {
+    const b = (await request.json().catch(() => ({}))) as { action?: unknown; ids?: unknown };
+    const action = b.action;
+    if (action !== 'archive' && action !== 'delete') {
+      return json({ error: 'Action must be "archive" or "delete".' }, 400);
+    }
+    if (action === 'delete' && !isAdmin) {
+      return json({ error: 'Only administrators can permanently delete documents.' }, 403);
+    }
+    const rawIds = b.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 100) {
+      return json({ error: 'Provide between 1 and 100 document IDs.' }, 400);
+    }
+    const ids = rawIds
+      .filter((id: unknown): id is string => typeof id === 'string')
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0 && id.length <= 80);
+    if (ids.length === 0) return json({ error: 'No valid document IDs provided.' }, 400);
+
+    const affectedDocs: OfficialDocument[] = [];
+    for (const docId of ids) {
+      const doc = await loadDocumentWithVersions(db, docId);
+      if (doc) {
+        if (!canMutateDocument(doc, user)) {
+          return json({ error: 'You do not have permission to modify one or more selected documents.' }, 403);
+        }
+        affectedDocs.push(doc);
+      }
+    }
+    if (affectedDocs.length === 0) return json({ error: 'No matching documents found.' }, 404);
+
+    const now = new Date().toISOString();
+    for (const doc of affectedDocs) {
+      if (action === 'archive') {
+        await db
+          .prepare('UPDATE official_documents SET status = ?, updated_at = ? WHERE id = ?')
+          .bind('archived', now, doc.id)
+          .run();
+      } else {
+        await db.prepare('DELETE FROM share_links WHERE document_id = ?').bind(doc.id).run();
+        await db.prepare('DELETE FROM document_versions WHERE document_id = ?').bind(doc.id).run();
+        await db.prepare('DELETE FROM official_documents WHERE id = ?').bind(doc.id).run();
+      }
+    }
+
+    const affectedIds = affectedDocs.map((d) => d.id);
+    const affectedDocNumbers = affectedDocs.map((d) => d.docNumber);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: action === 'archive' ? 'doc_archived' : 'doc_deleted',
+      targetId: affectedIds.slice(0, 3).join(','),
+      detail: `${action === 'archive' ? 'Archived' : 'Deleted'} ${affectedIds.length} document(s): ${affectedDocNumbers.slice(0, 5).join(', ')}`,
+      jurisdiction: 'GLOBAL',
+    });
+
+    const [documents, auditLogs] = await Promise.all([
+      loadAllDocumentsScoped(db, user),
+      loadScopedAuditLogs(db, user),
+    ]);
+    return json({ documents, affectedIds, auditLogs });
+  }
+
+  if (path === '/api/translate' && method === 'POST') {
+    if (!canWriteDocuments(user)) return json({ error: 'Document author or higher role is required.' }, 403);
+    return json({ error: 'Translation service is not configured. Draft translations manually.' }, 503);
+  }
+
+  // Documents: Create or Update
+  if (path === '/api/documents' && method === 'POST') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const now = new Date().toISOString();
+    const branchCode = String(b.branchCode || user.branchCode || 'HQ').toUpperCase().slice(0, 6);
+    const existingId = typeof b.id === 'string' && b.id.trim() ? b.id.trim() : null;
+    if (b.id !== undefined && !existingId) {
+      return json({ error: 'Document ID must be a non-empty string.' }, 400);
+    }
+    const prev = existingId ? await loadDocumentWithVersions(db, existingId) : null;
+    if (existingId && !prev) {
+      return json({ error: 'Document not found.' }, 404);
+    }
+    let languages: ReturnType<typeof languagesForSave>;
+    try {
+      languages = languagesForSave(b, prev ?? undefined);
+    } catch (error) {
+      return json({ error: error instanceof Error ? error.message : 'Invalid document languages.' }, 400);
+    }
+    const defaultContent = languages.translations[languages.defaultLang]!;
+    const title = defaultContent.title;
+
+    if (prev) {
+      if (!canMutateDocument(prev, user)) {
+        return json({ error: 'You do not have permission to edit this document.' }, 403);
+      }
+      if (!isDocumentEditable(prev.status)) {
+        return json(
+          {
+            error:
+              '결재 상신 중이거나 승인·발송 완료된 공문은 수정할 수 없습니다. 초안 또는 반려 상태에서만 편집 가능합니다.',
+          },
+          409
+        );
+      }
+      const existingVersions = Array.isArray(prev.versions) ? [...prev.versions] : [];
+      if (existingVersions.length === 0) {
+        const initSnap = createVersionSnapshot(prev, {
+          savedBy: prev.createdBy,
+          savedAt: prev.updatedAt,
+          changeSummary: 'Initial draft',
+          versionNumber: 1,
+        });
+        await insertVersionSnapshot(db, prev.id, initSnap);
+        existingVersions.push(initSnap);
+      }
+
+      const requestedStatus: DocumentStatus =
+        b.status === 'draft' || b.status === 'pending_approval' ? b.status : prev.status;
+
+      const approverRows = await db
+        .prepare("SELECT id, full_name, role, status FROM members WHERE role IN ('admin', 'approver')")
+        .all<{ id: string; full_name: string; role: MemberRole; status: MemberStatus }>();
+      const eligibleApprovers = approverRows.results.map((r) => ({
+        id: r.id,
+        fullName: r.full_name,
+        role: r.role,
+        status: r.status,
+      }));
+
+      const updated: OfficialDocument = {
+        ...prev,
+        docNumber: String(b.docNumber || prev.docNumber).trim(),
+        branchCode,
+        category: String(b.category || prev.category).trim(),
+        tags: b.tags !== undefined ? normalizeTags(b.tags as string[]) : prev.tags ?? [],
+        title,
+        ...languages,
+        senderName: String(b.senderName || prev.senderName).trim(),
+        senderOrg: String(b.senderOrg || prev.senderOrg).trim(),
+        recipientName: String(b.recipientName || '').trim(),
+        recipientOrg: String(b.recipientOrg || '').trim(),
+        recipientEmail: String(b.recipientEmail || '').trim(),
+        recipientMemberIds: Array.isArray(b.recipientMemberIds)
+          ? (b.recipientMemberIds as string[])
+          : prev.recipientMemberIds,
+        ccLine: String(b.ccLine || '').trim(),
+        bodyHtml: defaultContent.bodyHtml,
+        securityLevel: (b.securityLevel || prev.securityLevel) as SecurityLevel,
+        status: requestedStatus,
+        design: sanitizeDocumentDesign(b.design as Partial<DocumentDesign> | undefined, prev.design),
+        approvalSteps: Array.isArray(b.approvalSteps)
+          ? sanitizeSubmittedApprovalSteps(b.approvalSteps, eligibleApprovers)
+          : prev.approvalSteps,
+        attachments: Array.isArray(b.attachments)
+          ? (b.attachments as AttachmentRef[])
+          : prev.attachments,
+        versions: existingVersions,
+        updatedAt: now,
+      };
+
+      const diff = computeVersionDiff(prev, updated);
+      const snapshot = createVersionSnapshot(updated, {
+        savedBy: user.loginId,
+        savedAt: now,
+        changeSummary: diff.summary,
+      });
+
+      await db
+        .prepare(
+          `UPDATE official_documents
+           SET doc_number = ?, branch_code = ?, category = ?, title = ?,
+               sender_name = ?, sender_org = ?, recipient_name = ?, recipient_org = ?,
+               recipient_email = ?, recipient_member_ids_json = ?, cc_line = ?,
+               body_html = ?, security_level = ?, status = ?, design_json = ?,
+               approval_steps_json = ?, attachments_json = ?, tags_json = ?, updated_at = ?,
+               default_lang = ?, title_ko = ?, content_ko = ?, title_en = ?, content_en = ?, title_id = ?, content_id = ?
+           WHERE id = ?`
+        )
+        .bind(
+          updated.docNumber,
+          updated.branchCode,
+          updated.category,
+          updated.title,
+          updated.senderName,
+          updated.senderOrg,
+          updated.recipientName,
+          updated.recipientOrg,
+          updated.recipientEmail,
+          JSON.stringify(updated.recipientMemberIds),
+          updated.ccLine,
+          updated.bodyHtml,
+          updated.securityLevel,
+          updated.status,
+          JSON.stringify(updated.design),
+          JSON.stringify(updated.approvalSteps),
+          JSON.stringify(updated.attachments),
+          JSON.stringify(updated.tags ?? []),
+          updated.updatedAt,
+          ...languageColumnValues(updated),
+          updated.id
+        )
+        .run();
+
+      await insertVersionSnapshot(db, updated.id, snapshot);
+      updated.versions = [snapshot, ...existingVersions].slice(0, 50);
+      return json({ document: updated });
+    }
+
+    const existingNumsRes = await db.prepare('SELECT doc_number FROM official_documents').all<{ doc_number: string }>();
+    const docNumber =
+      typeof b.docNumber === 'string' && b.docNumber.trim()
+        ? b.docNumber.trim()
+        : generateOfficialDocNumber({
+            branchCode,
+            year: new Date().getFullYear(),
+            existingDocNumbers: existingNumsRes.results.map((r) => r.doc_number),
+          });
+
+    const approverRows = await db
+      .prepare("SELECT id, full_name, role, status FROM members WHERE role IN ('admin', 'approver')")
+      .all<{ id: string; full_name: string; role: MemberRole; status: MemberStatus }>();
+    const eligibleApprovers = approverRows.results.map((r) => ({
+      id: r.id,
+      fullName: r.full_name,
+      role: r.role,
+      status: r.status,
+    }));
+
+    const created: OfficialDocument = {
+      id: `doc-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+      docNumber,
+      branchCode,
+      direction: b.direction === 'inbound' ? 'inbound' : 'outbound',
+      category: String(b.category || '일반공문').trim(),
+      tags: normalizeTags(b.tags as string[] | undefined),
+      title,
+      ...languages,
+      senderName: String(b.senderName || user.fullName).trim(),
+      senderOrg: String(b.senderOrg || '한국센터글로벌네트워크').trim(),
+      recipientName: String(b.recipientName || '').trim(),
+      recipientOrg: String(b.recipientOrg || '').trim(),
+      recipientEmail: String(b.recipientEmail || '').trim(),
+      recipientMemberIds: Array.isArray(b.recipientMemberIds) ? (b.recipientMemberIds as string[]) : [],
+      ccLine: String(b.ccLine || '').trim(),
+      bodyHtml: defaultContent.bodyHtml,
+      securityLevel: (b.securityLevel || 'internal') as SecurityLevel,
+      status: b.status === 'pending_approval' ? 'pending_approval' : 'draft',
+      design: sanitizeDocumentDesign(b.design as Partial<DocumentDesign> | undefined, DEFAULT_DESIGN),
+      approvalSteps: sanitizeSubmittedApprovalSteps(b.approvalSteps, eligibleApprovers),
+      attachments: Array.isArray(b.attachments) ? (b.attachments as AttachmentRef[]) : [],
+      dispatches: [],
+      versions: [],
+      createdBy: user.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const initialSnapshot = createVersionSnapshot(created, {
+      savedBy: user.loginId,
+      savedAt: now,
+      changeSummary: 'Initial draft',
+      versionNumber: 1,
+    });
+    created.versions = [initialSnapshot];
+
+    await db
+      .prepare(
+        `INSERT INTO official_documents (
+          id, doc_number, branch_code, direction, category, title,
+          sender_name, sender_org, recipient_name, recipient_org, recipient_email,
+          recipient_member_ids_json, cc_line, body_html, security_level, status,
+          design_json, approval_steps_json, attachments_json, dispatches_json,
+          created_by, created_at, updated_at, issued_at, tags_json,
+          default_lang, title_ko, content_ko, title_en, content_en, title_id, content_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        created.id,
+        created.docNumber,
+        created.branchCode,
+        created.direction,
+        created.category,
+        created.title,
+        created.senderName,
+        created.senderOrg,
+        created.recipientName,
+        created.recipientOrg,
+        created.recipientEmail,
+        JSON.stringify(created.recipientMemberIds),
+        created.ccLine,
+        created.bodyHtml,
+        created.securityLevel,
+        created.status,
+        JSON.stringify(created.design),
+        JSON.stringify(created.approvalSteps),
+        JSON.stringify(created.attachments),
+        JSON.stringify(created.dispatches),
+        created.createdBy,
+        created.createdAt,
+        created.updatedAt,
+        null,
+        JSON.stringify(created.tags ?? []),
+        ...languageColumnValues(created)
+      )
+      .run();
+
+    await insertVersionSnapshot(db, created.id, initialSnapshot);
+    return json({ document: created }, 201);
+  }
+
+  // Documents: Revert to historical version
+  const revertMatch = /^\/api\/documents\/([^/]+)\/versions\/([^/]+)\/revert$/.exec(path);
+  if (revertMatch && method === 'POST') {
+    const docId = decodeURIComponent(revertMatch[1]);
+    const versionId = decodeURIComponent(revertMatch[2]);
+    const doc = await loadDocumentWithVersions(db, docId);
+    if (!doc) return json({ error: 'Document not found.' }, 404);
+    if (!canMutateDocument(doc, user)) {
+      return json({ error: 'You do not have permission to revert this document.' }, 403);
+    }
+    if (!isDocumentEditable(doc.status)) {
+      return json(
+        {
+          error:
+            '결재 상신 중이거나 승인·발송 완료된 공문은 이전 버전으로 복원할 수 없습니다.',
+        },
+        409
+      );
+    }
+    const result = revertDocumentToVersion(doc, versionId, user.loginId, new Date().toISOString());
+    if (!result.ok) return json({ error: result.error }, 404);
+
+    const reverted = result.document;
+    await db
+      .prepare(
+        `UPDATE official_documents
+         SET doc_number = ?, category = ?, title = ?, sender_name = ?, sender_org = ?,
+             recipient_name = ?, recipient_org = ?, recipient_email = ?, cc_line = ?,
+             body_html = ?, security_level = ?, design_json = ?, tags_json = ?, updated_at = ?,
+             default_lang = ?, title_ko = ?, content_ko = ?, title_en = ?, content_en = ?, title_id = ?, content_id = ?
+         WHERE id = ?`
+      )
+      .bind(
+        reverted.docNumber,
+        reverted.category,
+        reverted.title,
+        reverted.senderName,
+        reverted.senderOrg,
+        reverted.recipientName,
+        reverted.recipientOrg,
+        reverted.recipientEmail,
+        reverted.ccLine,
+        reverted.bodyHtml,
+        reverted.securityLevel,
+        JSON.stringify(reverted.design),
+        JSON.stringify(reverted.tags ?? []),
+        reverted.updatedAt,
+        ...languageColumnValues(reverted),
+        reverted.id
+      )
+      .run();
+
+    if (reverted.versions?.[0]) {
+      await insertVersionSnapshot(db, reverted.id, reverted.versions[0]);
+    }
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'doc_reverted',
+      targetId: reverted.id,
+      detail: `Reverted ${reverted.docNumber} to v${result.targetVersion.versionNumber}`,
+      jurisdiction: 'GLOBAL',
+    });
+    return json({ document: reverted });
+  }
+
+  // Documents: Electronic Approval decision
+  const approvalMatch = /^\/api\/documents\/([^/]+)\/approval$/.exec(path);
+  if (approvalMatch && method === 'POST') {
+    const docId = decodeURIComponent(approvalMatch[1]);
+    const doc = await loadDocumentWithVersions(db, docId);
+    if (!doc) return json({ error: 'Document not found.' }, 404);
+
+    const b = (await request.json().catch(() => ({}))) as { decision?: string; comment?: string };
+    const decision = b.decision === 'rejected' ? 'rejected' : 'approved';
+    const comment = typeof b.comment === 'string' ? b.comment : '';
+    const now = new Date().toISOString();
+    const result = applyApprovalDecision({
+      steps: doc.approvalSteps,
+      actorId: user.id,
+      actorRole: user.role,
+      decision,
+      comment,
+      actedAtIso: now,
+    });
+    if (!result.ok) return json({ error: result.error }, 400);
+
+    doc.approvalSteps = result.steps;
+    doc.status = result.nextDocumentStatus;
+    doc.updatedAt = now;
+
+    if (result.nextDocumentStatus === 'approved') {
+      doc.issuedAt = doc.issuedAt || now;
+      let verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+      if (!verificationToken) {
+        verificationToken = randomBase64Url(18);
+        const expiresAt = new Date(Date.now() + 365 * 86400 * 1000).toISOString();
+        await db
+          .prepare(
+            'INSERT INTO share_links (token, document_id, passcode_hash, disable_download, expires_at, created_by, created_at, views_count) VALUES (?, ?, NULL, 1, ?, ?, ?, 0)'
+          )
+          .bind(verificationToken, doc.id, expiresAt, user.loginId, now)
+          .run();
+
+        const qrRecord: DispatchRecord = {
+          id: `disp-qr-${Date.now()}`,
+          channel: 'verification_qr',
+          target: `#/share/${verificationToken}`,
+          dispatchedBy: user.loginId,
+          dispatchedAt: now,
+          shareToken: verificationToken,
+          expiresAt,
+          passcodeProtected: false,
+          disableDownload: true,
+          status: 'delivered',
+        };
+        doc.dispatches.unshift(qrRecord);
+      }
+      doc.verificationToken = verificationToken;
+    }
+
+    await db
+      .prepare(
+        'UPDATE official_documents SET approval_steps_json = ?, status = ?, dispatches_json = ?, issued_at = ?, updated_at = ? WHERE id = ?'
+      )
+      .bind(
+        JSON.stringify(doc.approvalSteps),
+        doc.status,
+        JSON.stringify(doc.dispatches),
+        doc.issuedAt || null,
+        doc.updatedAt,
+        doc.id
+      )
+      .run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'approval_acted',
+      targetId: doc.id,
+      detail: `${doc.docNumber} ${decision}${comment ? ` — ${comment.slice(0, 80)}` : ''}`,
+      jurisdiction: 'GLOBAL',
+    });
+    return json({ document: doc });
+  }
+
+  // Documents: Dispatch (Portal / Email / Secure Share Link)
+  const dispatchMatch = /^\/api\/documents\/([^/]+)\/dispatch$/.exec(path);
+  if (dispatchMatch && method === 'POST') {
+    const docId = decodeURIComponent(dispatchMatch[1]);
+    const doc = await loadDocumentWithVersions(db, docId);
+    if (!doc) return json({ error: 'Document not found.' }, 404);
+    if (!canMutateDocument(doc, user)) {
+      return json({ error: 'You do not have permission to dispatch this document.' }, 403);
+    }
+    if (!isDocumentDispatchable(doc.status)) {
+      return json(
+        {
+          error:
+            '최종 전자결재 승인이 완료된 공문만 발송하거나 보안 공유 링크를 생성할 수 있습니다.',
+        },
+        403
+      );
+    }
+
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const channel = b.channel;
+    const now = new Date().toISOString();
+
+    if (channel === 'share_link') {
+      const expireDays = Math.min(90, Math.max(1, Number(b.expireDays) || 7));
+      const passcode = typeof b.passcode === 'string' ? b.passcode.trim() : '';
+      const disableDownload = b.disableDownload !== false;
+      const token = randomBase64Url(18);
+      const expiresAt = new Date(Date.now() + expireDays * 86400 * 1000).toISOString();
+      const passcodeHash = passcode ? await hashPasswordPbkdf2(passcode) : null;
+
+      await db
+        .prepare(
+          'INSERT INTO share_links (token, document_id, passcode_hash, disable_download, expires_at, created_by, created_at, views_count) VALUES (?, ?, ?, ?, ?, ?, ?, 0)'
+        )
+        .bind(token, doc.id, passcodeHash, disableDownload ? 1 : 0, expiresAt, user.loginId, now)
+        .run();
+
+      const record: DispatchRecord = {
+        id: `disp-${Date.now()}`,
+        channel: 'share_link',
+        target: `#/share/${token}`,
+        dispatchedBy: user.loginId,
+        dispatchedAt: now,
+        shareToken: token,
+        expiresAt,
+        passcodeProtected: Boolean(passcode),
+        disableDownload,
+        status: 'delivered',
+      };
+      doc.dispatches.unshift(record);
+      if (doc.status === 'approved') {
+        doc.status = 'sent';
+        doc.issuedAt = doc.issuedAt || now;
+      }
+      doc.verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+      doc.updatedAt = now;
+      await db
+        .prepare('UPDATE official_documents SET dispatches_json = ?, status = ?, issued_at = ?, updated_at = ? WHERE id = ?')
+        .bind(JSON.stringify(doc.dispatches), doc.status, doc.issuedAt || null, doc.updatedAt, doc.id)
+        .run();
+      await insertAudit(db, {
+        actorLoginId: user.loginId,
+        action: 'share_link_created',
+        targetId: doc.id,
+        detail: `Created secure link for ${doc.docNumber} (expires ${expiresAt.slice(0, 10)})`,
+        jurisdiction: 'GLOBAL',
+      });
+      return json({ document: doc, dispatch: record });
+    }
+
+    if (channel === 'email' || channel === 'portal') {
+      const target = String(b.target || doc.recipientEmail || doc.recipientOrg || 'All Recipients').trim();
+      const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
+      const existingArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+      let officialPdfKey = existingArchive.officialPdfKey;
+      let officialPdfSha256 = existingArchive.officialPdfSha256;
+      let attachmentBase64: string | undefined;
+      let deliveryMode: 'resend' | 'simulated' | undefined;
+      let recordStatus: DispatchRecord['status'] = 'delivered';
+
+      if (channel === 'email') {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target) || target.length > 160) {
+          return json({ error: '유효한 수신 이메일 주소를 입력해 주세요.' }, 400);
+        }
+
+        const rawPdfBase64 = typeof b.pdfBase64 === 'string' ? b.pdfBase64.trim() : '';
+        if (rawPdfBase64) {
+          if (rawPdfBase64.length > MAX_OFFICIAL_PDF_BASE64_LENGTH) {
+            return json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' }, 413);
+          }
+          let pdfBytes: Uint8Array;
+          try {
+            pdfBytes = Uint8Array.from(atob(rawPdfBase64), (c) => c.charCodeAt(0));
+          } catch {
+            return json({ error: '유효하지 않은 PDF Base64 데이터입니다.' }, 400);
+          }
+          if (pdfBytes.byteLength > MAX_OFFICIAL_PDF_BYTES) {
+            return json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' }, 413);
+          }
+          if (!isValidPdfBytes(pdfBytes)) {
+            return json({ error: '올바른 PDF 형식의 파일만 보관 및 발송할 수 있습니다.' }, 400);
+          }
+          const digestBuf = await crypto.subtle.digest('SHA-256', pdfBytes.buffer as ArrayBuffer);
+          const computedSha256 = toHex(new Uint8Array(digestBuf));
+          const clientSha256 = typeof b.pdfSha256 === 'string' ? b.pdfSha256.trim().toLowerCase() : '';
+          if (clientSha256 && (!isValidSha256Hex(clientSha256) || clientSha256 !== computedSha256)) {
+            return json({ error: 'PDF SHA-256 무결성 해시가 일치하지 않습니다.' }, 400);
+          }
+
+          if (!officialPdfKey) {
+            const archiveKey = buildOfficialPdfKey(doc.id, doc.docNumber);
+            if (env.R2_DOCS) {
+              await env.R2_DOCS.put(archiveKey, pdfBytes.buffer as ArrayBuffer, {
+                httpMetadata: { contentType: 'application/pdf' },
+              });
+            }
+            officialPdfKey = archiveKey;
+            officialPdfSha256 = computedSha256;
+          }
+          attachmentBase64 = rawPdfBase64;
+        }
+
+        if (!attachmentBase64 && officialPdfKey && env.R2_DOCS) {
+          const existingObj = await env.R2_DOCS.get(officialPdfKey);
+          if (existingObj) {
+            const buf = new Uint8Array(await new Response(existingObj.body).arrayBuffer());
+            let binary = '';
+            const chunkSize = 0x8000;
+            for (let i = 0; i < buf.length; i += chunkSize) {
+              binary += String.fromCharCode(...buf.subarray(i, i + chunkSize));
+            }
+            attachmentBase64 = btoa(binary);
+          }
+        }
+
+        const verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+        const appOrigin = resolveSafeAppOrigin(env.APP_URL, new URL(request.url).origin);
+        const verificationUrl = verificationToken
+          ? `${appOrigin}/#/share/${encodeURIComponent(verificationToken)}`
+          : undefined;
+        const issuedAtForEmail = doc.issuedAt || now;
+        const emailHtml = buildOfficialTransmittalEmailHtml({
+          docNumber: doc.docNumber,
+          title: doc.title,
+          senderOrg: doc.senderOrg,
+          senderName: doc.senderName,
+          recipientOrg: doc.recipientOrg,
+          recipientName: doc.recipientName,
+          issuedAt: issuedAtForEmail,
+          verificationUrl,
+          pdfSha256: officialPdfSha256,
+        });
+
+        const resendApiKey = env.RESEND_API_KEY?.trim();
+        if (resendApiKey) {
+          const mailFrom = env.MAIL_FROM?.trim() || 'KCN Secretariat <official@koreancenter.net>';
+          const resendRes = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: mailFrom,
+              to: [target],
+              subject: `[공문] ${doc.title} (${doc.docNumber})`,
+              html: emailHtml,
+              ...(attachmentBase64
+                ? { attachments: [{ filename: safeFileName, content: attachmentBase64 }] }
+                : {}),
+            }),
+          });
+          if (!resendRes.ok) {
+            const errText = await resendRes.text().catch(() => '');
+            return json(
+              {
+                error: `Resend 이메일 발송 실패 (${resendRes.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`,
+              },
+              502
+            );
+          }
+          deliveryMode = 'resend';
+          recordStatus = 'delivered';
+        } else {
+          deliveryMode = 'simulated';
+          recordStatus = 'delivered (simulated)';
+        }
+      }
+
+      const record: DispatchRecord = {
+        id: `disp-${Date.now()}`,
+        channel,
+        target,
+        dispatchedBy: user.loginId,
+        dispatchedAt: now,
+        ...(officialPdfKey
+          ? { pdfKey: officialPdfKey, pdfSha256: officialPdfSha256, pdfFileName: safeFileName }
+          : {}),
+        ...(deliveryMode ? { deliveryMode } : {}),
+        status: recordStatus,
+      };
+      doc.dispatches.unshift(record);
+      doc.status = 'sent';
+      doc.issuedAt = doc.issuedAt || now;
+      doc.verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
+      doc.officialPdfKey = officialPdfKey;
+      doc.officialPdfSha256 = officialPdfSha256;
+      doc.updatedAt = now;
+      await db
+        .prepare('UPDATE official_documents SET dispatches_json = ?, status = ?, issued_at = ?, updated_at = ? WHERE id = ?')
+        .bind(JSON.stringify(doc.dispatches), doc.status, doc.issuedAt || null, doc.updatedAt, doc.id)
+        .run();
+      await insertAudit(db, {
+        actorLoginId: user.loginId,
+        action: 'doc_dispatched',
+        targetId: doc.id,
+        detail: `Dispatched ${doc.docNumber} via ${channel}${deliveryMode ? ` (${deliveryMode})` : ''} to ${target}${officialPdfSha256 ? ` [sha256:${officialPdfSha256.slice(0, 12)}]` : ''}`,
+        jurisdiction: 'GLOBAL',
+      });
+      return json({
+        document: doc,
+        dispatch: record,
+        officialPdfUrl: officialPdfKey
+          ? `/api/documents/${encodeURIComponent(doc.id)}/official-pdf`
+          : undefined,
+        deliveryMode,
+      });
+    }
+
+    return json({ error: 'Unsupported dispatch channel.' }, 400);
+  }
+
+  // Authenticated Official Archived PDF Download
+  const officialPdfMatch = /^\/api\/documents\/([^/]+)\/official-pdf$/.exec(path);
+  if (officialPdfMatch && method === 'GET') {
+    const docId = decodeURIComponent(officialPdfMatch[1]);
+    const doc = await loadDocumentWithVersions(db, docId);
+    if (!doc) return json({ error: 'Document not found.' }, 404);
+    if (!canAccessDocument(doc, user)) {
+      return json({ error: 'You do not have permission to access this document.' }, 403);
+    }
+    if (!env.R2_DOCS) {
+      return json({ error: 'Cloudflare R2 binding (R2_DOCS) is not configured.' }, 503);
+    }
+    const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
+    if (!pdfArchive.officialPdfKey) {
+      return json({ error: 'Archived official PDF not found for this document.' }, 404);
+    }
+    const obj = await env.R2_DOCS.get(pdfArchive.officialPdfKey);
+    if (!obj) {
+      return json({ error: 'Archived official PDF object not found in R2.' }, 404);
+    }
+    const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
+    return new Response(obj.body, {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${safeFileName}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  // Templates: Create
+  if (path === '/api/templates' && method === 'POST') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const name = String(b.name || '').trim();
+    if (!name) return json({ error: 'Template name is required.' }, 400);
+    const tpl: DocumentTemplate = {
+      id: `tpl-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+      name,
+      category: String(b.category || '일반공문').trim(),
+      description: String(b.description || '').trim(),
+      defaultTitle: String(b.defaultTitle || name).trim(),
+      bodyHtml: String(b.bodyHtml || '<p></p>'),
+      design: (b.design as DocumentDesign) || DEFAULT_DESIGN,
+      securityLevel: (b.securityLevel || 'internal') as SecurityLevel,
+      tags: normalizeTags(b.tags as string[] | undefined),
+      isSystem: false,
+      createdAt: new Date().toISOString(),
+    };
+    await db
+      .prepare(
+        'INSERT INTO document_templates (id, name, category, description, default_title, body_html, design_json, security_level, is_system, created_at, tags_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+      )
+      .bind(
+        tpl.id,
+        tpl.name,
+        tpl.category,
+        tpl.description,
+        tpl.defaultTitle,
+        tpl.bodyHtml,
+        JSON.stringify(tpl.design),
+        tpl.securityLevel,
+        tpl.createdAt,
+        JSON.stringify(tpl.tags ?? [])
+      )
+      .run();
+    return json({ template: tpl }, 201);
+  }
+
+  // Templates: Delete (Admin only, non-system)
+  const tplDeleteMatch = /^\/api\/templates\/([^/]+)$/.exec(path);
+  if (tplDeleteMatch && method === 'DELETE') {
+    if (!isAdmin) return json({ error: 'Administrator privileges required.' }, 403);
+    const tplId = decodeURIComponent(tplDeleteMatch[1]);
+    const existing = await db
+      .prepare('SELECT id, is_system FROM document_templates WHERE id = ?')
+      .bind(tplId)
+      .first<{ id: string; is_system: number }>();
+    if (!existing || existing.is_system) {
+      return json({ error: 'Custom template not found.' }, 404);
+    }
+    await db.prepare('DELETE FROM document_templates WHERE id = ? AND is_system = 0').bind(tplId).run();
+    return json({ ok: true });
+  }
+
+  // --- Official Document Design Studio APIs (D1) ---
+  if (path === '/api/design/presets' && method === 'POST') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const type = b.type === 'footer' ? 'footer' : b.type === 'header' ? 'header' : null;
+    if (!type) return json({ error: 'Preset type must be "header" or "footer".' }, 400);
+    const name = String(b.name || '').trim().slice(0, 80);
+    if (!name) return json({ error: '프리셋 이름을 입력해 주세요.' }, 400);
+    const description = String(b.description || '').trim().slice(0, 200);
+    const html = String(b.html || '<p></p>').slice(0, 250_000);
+    const logoAssetId = typeof b.logoAssetId === 'string' && b.logoAssetId.trim() ? b.logoAssetId.trim() : undefined;
+    const rawLogoUrl = typeof b.logoUrl === 'string' ? b.logoUrl.trim() : undefined;
+    const logoUrl = rawLogoUrl && isSafeDesignImageUrl(rawLogoUrl) ? rawLogoUrl : undefined;
+    const logoPosition: DesignLogoPosition =
+      b.logoPosition === 'center' || b.logoPosition === 'right' ? b.logoPosition : 'left';
+    const logoHeightPx = Math.min(140, Math.max(20, Number(b.logoHeightPx) || (type === 'header' ? 48 : 32)));
+    const showDivider = b.showDivider !== false;
+    const isDefault = Boolean(b.isDefault);
+    const now = new Date().toISOString();
+
+    await ensureDesignTables(db);
+    const requestedId = typeof b.id === 'string' && b.id.trim() ? b.id.trim() : '';
+    const existing = requestedId
+      ? await db.prepare('SELECT * FROM design_section_presets WHERE id = ? AND type = ?').bind(requestedId, type).first()
+      : null;
+
+    if (isDefault) {
+      await db.prepare('UPDATE design_section_presets SET is_default = 0 WHERE type = ?').bind(type).run();
+    }
+
+    let saved: DesignSectionPreset;
+    if (existing) {
+      const prev = rowToDesignPreset(existing);
+      saved = {
+        ...prev,
+        name,
+        description,
+        html,
+        logoAssetId,
+        logoUrl,
+        logoPosition,
+        logoHeightPx,
+        showDivider,
+        isDefault: isDefault || Boolean(prev.isDefault),
+        updatedAt: now,
+      };
+      await db
+        .prepare(
+          `UPDATE design_section_presets
+           SET name = ?, description = ?, html = ?, logo_asset_id = ?, logo_url = ?,
+               logo_position = ?, logo_height_px = ?, show_divider = ?, is_default = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(
+          saved.name,
+          saved.description,
+          saved.html,
+          saved.logoAssetId ?? null,
+          saved.logoUrl ?? null,
+          saved.logoPosition ?? 'left',
+          saved.logoHeightPx ?? 48,
+          saved.showDivider ? 1 : 0,
+          saved.isDefault ? 1 : 0,
+          saved.updatedAt,
+          saved.id
+        )
+        .run();
+    } else {
+      const id = `${type === 'header' ? 'hdr' : 'ftr'}-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`;
+      saved = {
+        id,
+        type,
+        name,
+        description,
+        html,
+        logoAssetId,
+        logoUrl,
+        logoPosition,
+        logoHeightPx,
+        showDivider,
+        isDefault,
+        createdBy: user.loginId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db
+        .prepare(
+          `INSERT INTO design_section_presets (
+            id, type, name, description, html, logo_asset_id, logo_url,
+            logo_position, logo_height_px, show_divider, is_default,
+            created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          saved.id,
+          saved.type,
+          saved.name,
+          saved.description,
+          saved.html,
+          saved.logoAssetId ?? null,
+          saved.logoUrl ?? null,
+          saved.logoPosition ?? 'left',
+          saved.logoHeightPx ?? 48,
+          saved.showDivider ? 1 : 0,
+          saved.isDefault ? 1 : 0,
+          saved.createdBy,
+          saved.createdAt,
+          saved.updatedAt
+        )
+        .run();
+    }
+
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'design_updated',
+      targetId: saved.id,
+      detail: `${existing ? 'Updated' : 'Created'} ${type} preset "${saved.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    const designLibrary = await loadDesignLibrary(db);
+    return json({ preset: saved, designLibrary }, existing ? 200 : 201);
+  }
+
+  const presetDeleteMatch = /^\/api\/design\/presets\/([^/]+)$/.exec(path);
+  if (presetDeleteMatch && method === 'DELETE') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    const presetId = decodeURIComponent(presetDeleteMatch[1]);
+    await ensureDesignTables(db);
+    const existing = await db
+      .prepare('SELECT id, name, type FROM design_section_presets WHERE id = ?')
+      .bind(presetId)
+      .first<{ id: string; name: string; type: string }>();
+    if (!existing) return json({ error: '프리셋을 찾을 수 없습니다.' }, 404);
+    await db.prepare('DELETE FROM design_section_presets WHERE id = ?').bind(presetId).run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'design_updated',
+      targetId: presetId,
+      detail: `Deleted ${existing.type} preset "${existing.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    const designLibrary = await loadDesignLibrary(db);
+    return json({ designLibrary });
+  }
+
+  if (path === '/api/design/assets' && method === 'POST') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const name = String(b.name || '').trim().slice(0, 80);
+    const category = normalizeAssetCategory(b.category);
+    const dataUrl = typeof b.dataUrl === 'string' ? b.dataUrl.trim() : '';
+    const mimeType = typeof b.mimeType === 'string' ? b.mimeType.trim().toLowerCase() : '';
+    if (!name) return json({ error: '이미지 이름을 입력해 주세요.' }, 400);
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType) || !isSafeDesignImageUrl(dataUrl)) {
+      return json({ error: 'PNG, JPG, WebP, GIF 형식의 안전한 이미지만 등록할 수 있습니다.' }, 400);
+    }
+    if (dataUrl.length > MAX_DESIGN_ASSET_DATA_URL_LENGTH) {
+      return json({ error: '이미지 크기가 허용 제한을 초과했습니다.' }, 413);
+    }
+
+    await ensureDesignTables(db);
+    const asset: DesignAsset = {
+      id: `ast-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+      name,
+      category,
+      dataUrl,
+      mimeType,
+      width: typeof b.width === 'number' && Number.isFinite(b.width) ? Math.round(b.width) : undefined,
+      height: typeof b.height === 'number' && Number.isFinite(b.height) ? Math.round(b.height) : undefined,
+      createdBy: user.loginId,
+      createdAt: new Date().toISOString(),
+    };
+    await db
+      .prepare(
+        'INSERT INTO design_assets (id, name, category, data_url, mime_type, width, height, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .bind(
+        asset.id,
+        asset.name,
+        asset.category,
+        asset.dataUrl,
+        asset.mimeType,
+        asset.width ?? null,
+        asset.height ?? null,
+        asset.createdBy,
+        asset.createdAt
+      )
+      .run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'design_updated',
+      targetId: asset.id,
+      detail: `Uploaded ${asset.category} image asset "${asset.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    const designLibrary = await loadDesignLibrary(db);
+    return json({ asset, designLibrary }, 201);
+  }
+
+  const assetDeleteMatch = /^\/api\/design\/assets\/([^/]+)$/.exec(path);
+  if (assetDeleteMatch && method === 'DELETE') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    const assetId = decodeURIComponent(assetDeleteMatch[1]);
+    await ensureDesignTables(db);
+    const existing = await db
+      .prepare('SELECT id, name, category FROM design_assets WHERE id = ?')
+      .bind(assetId)
+      .first<{ id: string; name: string; category: string }>();
+    if (!existing) return json({ error: '이미지를 찾을 수 없습니다.' }, 404);
+    await db.prepare('DELETE FROM design_assets WHERE id = ?').bind(assetId).run();
+    await db
+      .prepare('UPDATE design_section_presets SET logo_asset_id = NULL, logo_url = NULL WHERE logo_asset_id = ?')
+      .bind(assetId)
+      .run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'design_updated',
+      targetId: assetId,
+      detail: `Deleted ${existing.category} image asset "${existing.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    const designLibrary = await loadDesignLibrary(db);
+    return json({ designLibrary });
+  }
+
+  if (path === '/api/design/defaults' && method === 'POST') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    const body = (await request.json().catch(() => ({}))) as { design?: Partial<DocumentDesign> };
+    const b = (body.design ?? body ?? {}) as Partial<DocumentDesign>;
+    const currentLib = await loadDesignLibrary(db);
+    const next = sanitizeDocumentDesign(b, {
+      ...DEFAULT_DOCUMENT_DESIGN,
+      ...currentLib.defaultDesign,
+    });
+    await db
+      .prepare(
+        "INSERT INTO system_config (key, value, updated_at) VALUES ('default_document_design', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+      )
+      .bind(JSON.stringify(next), new Date().toISOString())
+      .run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'design_updated',
+      targetId: 'default-design',
+      detail: 'Updated default official document design configuration',
+      jurisdiction: 'GLOBAL',
+    });
+    const designLibrary = await loadDesignLibrary(db);
+    return json({ designLibrary });
+  }
+
+  // R2 Upload (5MB max payload)
+  if (path === '/api/r2/upload' && method === 'POST') {
+    if (!canWriteDocuments(user)) {
+      return json({ error: 'Document author or higher role is required.' }, 403);
+    }
+    if (!env.R2_DOCS) {
+      return json({ error: 'Cloudflare R2 binding (R2_DOCS) is not configured.' }, 503);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      fileName?: string;
+      contentType?: string;
+      dataBase64?: string;
+    };
+    const safeName = String(body.fileName || 'attachment.bin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const dataBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
+    if (dataBase64.length > 7 * 1024 * 1024) {
+      return json({ error: 'Attachment exceeds 5MB limit.' }, 413);
+    }
+    let raw: Uint8Array;
+    try {
+      raw = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
+    } catch {
+      return json({ error: 'Invalid base64 payload.' }, 400);
+    }
+    if (raw.byteLength > 5 * 1024 * 1024) {
+      return json({ error: 'Attachment exceeds 5MB limit.' }, 413);
+    }
+    const key = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safeName}`;
+    const safeContentType = String(body.contentType || 'application/octet-stream').slice(0, 120);
+    await env.R2_DOCS.put(key, raw.buffer as ArrayBuffer, {
+      httpMetadata: { contentType: safeContentType },
+    });
+    return json(
+      {
+        key,
+        fileName: safeName,
+        sizeBytes: raw.byteLength,
+        contentType: safeContentType,
+        uploadedAt: new Date().toISOString(),
+      },
+      201
+    );
+  }
+
+  // R2 Download
+  if (path.startsWith('/api/r2/') && method === 'GET') {
+    if (!env.R2_DOCS) {
+      return json({ error: 'Cloudflare R2 binding (R2_DOCS) is not configured.' }, 503);
+    }
+    const key = path.slice('/api/r2/'.length);
+    if (!/^[a-zA-Z0-9._-]+$/.test(key)) return json({ error: 'Invalid key.' }, 400);
+    if (user.role !== 'admin') {
+      const docRows = await db.prepare('SELECT * FROM official_documents').all<Record<string, unknown>>();
+      const allDocs = docRows.results.map((r) => rowToDocument(r));
+      if (!canDownloadR2Attachment(key, user, allDocs, canAccessDocument)) {
+        return json({ error: 'You do not have permission to access this attachment.' }, 403);
+      }
+    }
+    const obj = await env.R2_DOCS.get(key);
+    if (!obj) return json({ error: 'Not found.' }, 404);
+    return new Response(obj.body, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${key}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': 'sandbox',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  return json({ error: 'API route not found.' }, 404);
+}

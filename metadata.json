@@ -1,0 +1,8 @@
+{
+  "name": "KCN Membership Portal",
+  "description": "Korean Center Global Network (portal.koreancenter.net) — Local-First membership directory, Tiptap official document composer, electronic approval, and K-PIPA/UU PDP compliant portal.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

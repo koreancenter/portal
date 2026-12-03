@@ -1,0 +1,364 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================================
+   KCN Portal Theme System
+   Default: Ink Night (Dark) + Four Seasons of Korea (Spring / Summer / Autumn / Winter)
+   All palettes maintain WCAG AA >= 4.5:1 text contrast & 60-30-10 discipline.
+   ============================================================================ */
+
+:root,
+html[data-theme="dark"] {
+  --kcn-bg: #141922;
+  --kcn-surface: #1c2330;
+  --kcn-surface-alt: #242d3d;
+  --kcn-border: #334055;
+  --kcn-border-strong: #4a5b75;
+  --kcn-text: #f8fafc;
+  --kcn-text-muted: #c5d0de;
+  --kcn-text-subtle: #94a3b8;
+  --kcn-accent: #7cc0fa;
+  --kcn-accent-hover: #9bd0fc;
+  --kcn-accent-fg: #0b1220;
+  --kcn-accent-soft: rgba(124, 192, 250, 0.16);
+  --kcn-ok: #34d399;
+  --kcn-warn: #fbbf24;
+  --kcn-danger: #fca5a5;
+  --kcn-paper-bg: #ffffff;
+  --kcn-paper-text: #111827;
+  --kcn-paper-border: #d1d5db;
+  color-scheme: dark;
+}
+
+/* 봄 · 매화 / 벚꽃 (Spring Blossom — warm hanji paper & plum ink) */
+html[data-theme="spring"] {
+  --kcn-bg: #faf8f6;
+  --kcn-surface: #ffffff;
+  --kcn-surface-alt: #f4eeec;
+  --kcn-border: #e5d9d6;
+  --kcn-border-strong: #cbb8b4;
+  --kcn-text: #1e181a;
+  --kcn-text-muted: #5d4f53;
+  --kcn-text-subtle: #7c6b70;
+  --kcn-accent: #9c3d5b;
+  --kcn-accent-hover: #82304a;
+  --kcn-accent-fg: #ffffff;
+  --kcn-accent-soft: rgba(156, 61, 91, 0.09);
+  --kcn-ok: #15803d;
+  --kcn-warn: #b45309;
+  --kcn-danger: #b91c1c;
+  --kcn-paper-bg: #ffffff;
+  --kcn-paper-text: #181415;
+  --kcn-paper-border: #e2d5d2;
+  color-scheme: light;
+}
+
+/* 여름 · 청자 / 대나무 (Summer Celadon — cool mist & jade celadon) */
+html[data-theme="summer"] {
+  --kcn-bg: #f4f7f6;
+  --kcn-surface: #ffffff;
+  --kcn-surface-alt: #e9f0ee;
+  --kcn-border: #d0dfdc;
+  --kcn-border-strong: #acc6c1;
+  --kcn-text: #13211f;
+  --kcn-text-muted: #455d58;
+  --kcn-text-subtle: #627a75;
+  --kcn-accent: #196458;
+  --kcn-accent-hover: #134e45;
+  --kcn-accent-fg: #ffffff;
+  --kcn-accent-soft: rgba(25, 100, 88, 0.09);
+  --kcn-ok: #15803d;
+  --kcn-warn: #b45309;
+  --kcn-danger: #b91c1c;
+  --kcn-paper-bg: #ffffff;
+  --kcn-paper-text: #13211f;
+  --kcn-paper-border: #cfe0dc;
+  color-scheme: light;
+}
+
+/* 가을 · 단풍 / 은행 (Autumn Maple — warm parchment & deep persimmon) */
+html[data-theme="autumn"] {
+  --kcn-bg: #faf7f2;
+  --kcn-surface: #ffffff;
+  --kcn-surface-alt: #f2ebe1;
+  --kcn-border: #e2d6c5;
+  --kcn-border-strong: #c9b79f;
+  --kcn-text: #221a14;
+  --kcn-text-muted: #5e4f42;
+  --kcn-text-subtle: #7a695b;
+  --kcn-accent: #9c3f1c;
+  --kcn-accent-hover: #7f3215;
+  --kcn-accent-fg: #ffffff;
+  --kcn-accent-soft: rgba(156, 63, 28, 0.09);
+  --kcn-ok: #15803d;
+  --kcn-warn: #b45309;
+  --kcn-danger: #b91c1c;
+  --kcn-paper-bg: #ffffff;
+  --kcn-paper-text: #221a14;
+  --kcn-paper-border: #dfd3c2;
+  color-scheme: light;
+}
+
+/* 겨울 · 설경 / 먹 (Winter Snow & Ink — crisp snow & deep indigo) */
+html[data-theme="winter"] {
+  --kcn-bg: #f6f8fb;
+  --kcn-surface: #ffffff;
+  --kcn-surface-alt: #ecf1f7;
+  --kcn-border: #d5dfe9;
+  --kcn-border-strong: #b4c4d6;
+  --kcn-text: #121821;
+  --kcn-text-muted: #4b596b;
+  --kcn-text-subtle: #556477;
+  --kcn-accent: #254878;
+  --kcn-accent-hover: #1b375e;
+  --kcn-accent-fg: #ffffff;
+  --kcn-accent-soft: rgba(37, 72, 120, 0.09);
+  --kcn-ok: #15803d;
+  --kcn-warn: #b45309;
+  --kcn-danger: #b91c1c;
+  --kcn-paper-bg: #ffffff;
+  --kcn-paper-text: #121821;
+  --kcn-paper-border: #d3dde8;
+  color-scheme: light;
+}
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  html,
+  body {
+    background-color: var(--kcn-bg);
+    color: var(--kcn-text);
+    font-family: "Plus Jakarta Sans", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow-x: clip;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  html[data-theme="dark"] body {
+    letter-spacing: 0.008em;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-doc-serif {
+    font-family: "Noto Serif KR", Georgia, serif;
+  }
+
+  .font-doc-sans {
+    font-family: "Plus Jakarta Sans", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  }
+
+  .font-doc-times {
+    font-family: "Times New Roman", "Tinos", "Noto Serif KR", Times, Georgia, serif;
+  }
+}
+
+/* Tiptap Word Processor Content Styling */
+.tiptap-editor-content {
+  outline: none;
+  min-height: 340px;
+  line-height: 1.75;
+  font-size: 1rem;
+}
+
+.tiptap-editor-content p.is-editor-empty:first-child::before {
+  color: var(--kcn-text-subtle);
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.tiptap-editor-content h1,
+.doc-render-body h1 {
+  font-size: 1.375rem;
+  font-weight: 700;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  line-height: 1.35;
+}
+
+.tiptap-editor-content h2,
+.doc-render-body h2 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin-top: 1rem;
+  margin-bottom: 0.4rem;
+  line-height: 1.4;
+}
+
+.tiptap-editor-content h3,
+.doc-render-body h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin-top: 0.85rem;
+  margin-bottom: 0.35rem;
+}
+
+.tiptap-editor-content p,
+.doc-render-body p {
+  margin-bottom: 0.65rem;
+}
+
+.tiptap-editor-content ul,
+.doc-render-body ul {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.tiptap-editor-content ol,
+.doc-render-body ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.tiptap-editor-content blockquote,
+.doc-render-body blockquote {
+  padding: 0.5rem 0.9rem;
+  margin: 0.75rem 0;
+  border: 1px solid var(--kcn-border);
+  border-radius: 0.375rem;
+  opacity: 0.9;
+}
+
+.tiptap-editor-content table,
+.doc-render-body table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.85rem 0;
+  table-layout: fixed;
+  font-size: 0.875rem;
+}
+
+.tiptap-editor-content th,
+.tiptap-editor-content td,
+.doc-render-body th,
+.doc-render-body td {
+  border: 1px solid currentColor;
+  border-color: var(--kcn-border-strong);
+  padding: 0.45rem 0.65rem;
+  vertical-align: top;
+}
+
+.doc-render-body th,
+.doc-render-body td {
+  border-color: #9ca3af;
+}
+
+.tiptap-editor-content th,
+.doc-render-body th {
+  font-weight: 600;
+  background-color: rgba(128, 128, 128, 0.08);
+}
+
+.tiptap-editor-content hr,
+.doc-render-body hr {
+  border: none;
+  border-top: 1px solid var(--kcn-border);
+  margin: 1rem 0;
+}
+
+.tiptap-editor-content img,
+.doc-render-body img {
+  max-width: 100%;
+  height: auto;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.tiptap-section-editor {
+  min-height: 120px;
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.tiptap-paper-editor {
+  min-height: 260px;
+  font-size: 0.875rem;
+  line-height: 1.7;
+  color: #171717;
+}
+
+.tiptap-paper-editor p.is-editor-empty:first-child::before {
+  color: #9ca3af;
+}
+
+.tiptap-paper-editor th,
+.tiptap-paper-editor td {
+  border-color: #9ca3af;
+}
+
+.tiptap-paper-editor hr {
+  border-top-color: #d4d4d4;
+}
+
+.tiptap-paper-editor blockquote {
+  border-color: #d4d4d4;
+  color: #404040;
+}
+
+.doc-custom-section h1 {
+  margin-top: 0;
+  margin-bottom: 0.25rem;
+}
+
+.doc-custom-section h2 {
+  margin-top: 0;
+  margin-bottom: 0.2rem;
+}
+
+.doc-custom-section h3 {
+  margin-top: 0;
+  margin-bottom: 0.15rem;
+}
+
+.doc-custom-section p {
+  margin-bottom: 0.25rem;
+}
+
+.doc-custom-section p:last-child {
+  margin-bottom: 0;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .kcn-printable-doc,
+  .kcn-printable-doc * {
+    visibility: visible;
+  }
+  .kcn-zoom-reset-print {
+    transform: none !important;
+    width: 100% !important;
+    height: auto !important;
+    margin: 0 !important;
+  }
+  .kcn-printable-doc {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    padding: 16mm;
+    background: #ffffff !important;
+    color: #111827 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+}
