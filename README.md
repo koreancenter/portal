@@ -18,6 +18,10 @@ View your app in AI Studio: https://ai.studio/apps/f31bb52c-dd02-4883-9c10-8393d
 2. Run the app:
    `npm run dev`
 
+The local production server compresses static HTML, JavaScript, and other
+compressible assets when supported by the client. API responses are excluded.
+Cloudflare deployments use their own edge compression.
+
 ## Multilingual documents
 
 Authors can select publication languages, choose a default language, and edit each

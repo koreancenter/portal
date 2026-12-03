@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import compression from 'compression';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
@@ -2144,6 +2145,14 @@ async function startServer(): Promise<void> {
   // Mount Vite middleware in dev or static dist in production
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const compressStatic = compression();
+    app.use((req, res, next) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      compressStatic(req, res, next);
+    });
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));

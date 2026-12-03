@@ -170,11 +170,6 @@ export default defineConfig(() => {
                 test: /[\\/]node_modules[\\/](@tiptap|prosemirror-|orderedmap|rope-sequence|w3c-keyname|linkifyjs)[\\/]/,
                 priority: 25,
               },
-              {
-                name: 'icons-vendor',
-                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
-                priority: 20,
-              },
             ],
           },
         },
