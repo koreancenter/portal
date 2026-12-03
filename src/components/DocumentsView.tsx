@@ -18,6 +18,7 @@ import type {
   DocumentDirection,
   DocumentStatus,
   Locale,
+  Member,
   OfficialDocument,
   SecurityLevel,
 } from '../types';
@@ -40,6 +41,7 @@ import {
 } from '../utils/pdfExport';
 import { DocumentApprovalPanel } from './DocumentApprovalPanel';
 import { DocumentDispatchPanel, type DispatchActionResult } from './DocumentDispatchPanel';
+import { DocumentReviewPanel } from './DocumentReviewPanel';
 import { DocumentLanguageSwitcher } from './DocumentLanguageSwitcher';
 import { OfficialDocPaper } from './OfficialDocPaper';
 import { VersionHistorySidebar } from './VersionHistorySidebar';
@@ -48,6 +50,7 @@ interface DocumentsViewProps {
   t: TranslationDict;
   locale: Locale;
   currentUser: AuthUser;
+  members: Member[];
   documents: OfficialDocument[];
   selectedDocId: string | null;
   onSelectDoc: (id: string) => void;
@@ -64,12 +67,15 @@ interface DocumentsViewProps {
   onOpenSharePreview: (token: string) => void;
   onRevertVersion: (docId: string, versionId: string) => Promise<void>;
   onBulkAction: (ids: string[], action: 'archive' | 'delete') => Promise<void>;
+  onDocumentUpdated: (document: OfficialDocument) => void;
+  onRefreshNotifications: () => Promise<void>;
 }
 
 export const DocumentsView: React.FC<DocumentsViewProps> = ({
   t,
   locale,
   currentUser,
+  members,
   documents,
   selectedDocId,
   onSelectDoc,
@@ -80,13 +86,15 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   onOpenSharePreview,
   onRevertVersion,
   onBulkAction,
+  onDocumentUpdated,
+  onRefreshNotifications,
 }) => {
   const [query, setQuery] = useState('');
   const [direction, setDirection] = useState<DocumentDirection | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<DocumentStatus | 'all'>('all');
   const [securityFilter, setSecurityFilter] = useState<SecurityLevel | 'all'>('all');
   const [tagFilter, setTagFilter] = useState<string>('all');
-  const [detailTab, setDetailTab] = useState<'paper' | 'approval' | 'dispatch'>('paper');
+  const [detailTab, setDetailTab] = useState<'paper' | 'approval' | 'dispatch' | 'review'>('paper');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewVersionId, setPreviewVersionId] = useState<string | null>(null);
   const [languageChoice, setLanguageChoice] = useState<{ key: string; locale: Locale; selected: Locale } | null>(null);
@@ -576,6 +584,17 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   >
                     {t.documents.dispatchTitle} ({activeDoc.dispatches.length})
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('review')}
+                    className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      detailTab === 'review'
+                        ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] font-semibold'
+                        : 'text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
+                    }`}
+                  >
+                    {t.documents.reviewTab}
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -757,6 +776,16 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                       onDispatch={onDispatch}
                       onUploadAttachment={onUploadAttachment}
                       onOpenSharePreview={onOpenSharePreview}
+                    />
+                  )}
+                  {detailTab === 'review' && (
+                    <DocumentReviewPanel
+                      t={t}
+                      document={activeDoc}
+                      currentUser={currentUser}
+                      members={members}
+                      onDocumentAccessChanged={onDocumentUpdated}
+                      onRefreshNotifications={onRefreshNotifications}
                     />
                   )}
                 </div>

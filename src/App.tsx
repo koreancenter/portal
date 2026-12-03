@@ -70,6 +70,7 @@ import type {
   OfficialDocument,
   PrivacyAuditEntry,
   ThemeId,
+  UserNotification,
 } from './types';
 
 function extractShareTokenFromHash(): string | null {
@@ -118,6 +119,7 @@ export default function App() {
     defaultDesign: { ...DEFAULT_DESIGN_LIBRARY.defaultDesign },
   }));
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditEntry[]>([]);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [editingDoc, setEditingDoc] = useState<OfficialDocument | null>(null);
@@ -174,6 +176,7 @@ export default function App() {
     const clearUserData = localDb.clearActiveUserData();
     localDb.setUserScope(null);
     setUser(null);
+    setNotifications([]);
     setShowChangePasswordModal(false);
     setActiveTab('overview');
     void clearUserData.catch((error) => {
@@ -248,6 +251,7 @@ export default function App() {
         setDesignLibrary(data.designLibrary);
       }
       setAuditLogs(data.auditLogs);
+      setNotifications(data.notifications ?? []);
       if (!selectedDocId && data.documents[0]) {
         setSelectedDocId(data.documents[0].id);
       }
@@ -282,6 +286,16 @@ export default function App() {
     if (user) {
       syncFromServer();
     }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      apiClient.listNotifications()
+        .then((result) => setNotifications(result.notifications))
+        .catch((error) => console.error('Failed to refresh document notifications.', error));
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, [user]);
 
   const handleChangeTheme = (nextTheme: ThemeId) => {
@@ -434,6 +448,23 @@ export default function App() {
     await localDb.saveDocuments(updated);
     syncFromServer();
   };
+
+  const handleRefreshNotifications = useCallback(async () => {
+    if (!user) return;
+    const result = await apiClient.listNotifications();
+    setNotifications(result.notifications);
+  }, [user]);
+
+  const handleMarkNotificationRead = useCallback(async (notificationId: string) => {
+    await apiClient.markNotificationRead(notificationId);
+    setNotifications((current) =>
+      current.map((notification) =>
+        notification.id === notificationId
+          ? { ...notification, readAt: new Date().toISOString() }
+          : notification
+      )
+    );
+  }, []);
 
   const handleDispatch = async (
     docId: string,
@@ -693,6 +724,8 @@ export default function App() {
                 documents={documents}
                 templates={templates}
                 auditLogs={auditLogs}
+                notifications={notifications}
+                onMarkNotificationRead={handleMarkNotificationRead}
                 onOpenDocument={(docId) => {
                   setSelectedDocId(docId);
                   setActiveTab('documents');
@@ -739,6 +772,7 @@ export default function App() {
                 locale={locale}
                 currentUser={user}
                 documents={documents}
+                members={members}
                 selectedDocId={selectedDocId}
                 onSelectDoc={setSelectedDocId}
                 onEditInComposer={(doc) => {
@@ -756,6 +790,14 @@ export default function App() {
                 }}
                 onRevertVersion={handleRevertVersion}
                 onBulkAction={handleBulkDocumentAction}
+                onDocumentUpdated={(updatedDocument) => {
+                  const updated = documents.map((document) =>
+                    document.id === updatedDocument.id ? updatedDocument : document
+                  );
+                  setDocuments(updated);
+                  void localDb.saveDocuments(updated);
+                }}
+                onRefreshNotifications={handleRefreshNotifications}
               />
             )}
 

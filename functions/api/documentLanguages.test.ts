@@ -24,6 +24,7 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
   ) VALUES ('legacy-v1', 'legacy', 1, 'KCN-LEGACY', 'Legacy', 'notice', 'A', 'Org',
     'B', 'Org', '<p>Legacy body</p>', 'internal', 'draft', '{}', 'kcn-admin', '2026')`);
   migration('0010_document_languages.sql');
+  migration('0011_document_review_and_access.sql');
   for (const table of ['official_documents', 'document_versions']) {
     const row = sqlite.prepare(`SELECT default_lang, title_ko, content_ko, title_en FROM ${table}`).get();
     assert.equal(row?.default_lang, 'ko');
@@ -54,12 +55,12 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
     },
   };
   const env = { DB: db, SESSION_SECRET: 'synthetic-test-secret', ADMIN_PASSCODE: 'synthetic-test-password' };
-  const call = (path: string, body: unknown, token?: string) => onRequest({
+  const call = (path: string, body: unknown, token?: string, method = 'POST') => onRequest({
     env,
     request: new Request(`http://localhost${path}`, {
-      method: 'POST',
+      method,
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify(body),
+      ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
     }),
   });
   const login = await call('/api/auth/login', { loginId: 'kcn-admin', password: 'synthetic-test-password' });
@@ -96,5 +97,95 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
   assert.equal(shared.defaultLang, 'en');
   assert.deepEqual(shared.translations, translations);
   assert.equal((await call('/api/translate', {}, token)).status, 503);
+
+  const reviewerResponse = await call('/api/members', {
+    loginId: 'reviewer-one',
+    fullName: 'Reviewer One',
+    email: 'reviewer-one@example.test',
+    phone: '',
+    organization: 'KCN',
+    branchCode: 'HQ',
+    branchName: 'Headquarters',
+    title: 'Reviewer',
+    role: 'author',
+    jurisdiction: 'KR',
+    consentPipa: true,
+    consentUuPdp: true,
+    consentCrossBorder: false,
+  }, token);
+  assert.equal(reviewerResponse.status, 201, await reviewerResponse.clone().text());
+  const reviewerCreated = await reviewerResponse.json() as {
+    member: { id: string };
+    issuedCredentials: { loginId: string; temporaryPassword: string };
+  };
+  const otherResponse = await call('/api/members', {
+    loginId: 'reviewer-two',
+    fullName: 'Reviewer Two',
+    email: 'reviewer-two@example.test',
+    phone: '',
+    organization: 'KCN',
+    branchCode: 'HQ',
+    branchName: 'Headquarters',
+    title: 'Reviewer',
+    role: 'author',
+    jurisdiction: 'KR',
+    consentPipa: true,
+    consentUuPdp: true,
+    consentCrossBorder: false,
+  }, token);
+  assert.equal(otherResponse.status, 201, await otherResponse.clone().text());
+  const otherCreated = await otherResponse.json() as {
+    issuedCredentials: { loginId: string; temporaryPassword: string };
+  };
+  const reviewerLogin = await call('/api/auth/login', {
+    loginId: reviewerCreated.issuedCredentials.loginId,
+    password: reviewerCreated.issuedCredentials.temporaryPassword,
+  });
+  const reviewerToken = (await reviewerLogin.json() as { token: string }).token;
+  const reviewerPasswordChange = await call('/api/auth/change-password', {
+    currentPassword: reviewerCreated.issuedCredentials.temporaryPassword,
+    newPassword: 'ReviewerSafe123!',
+  }, reviewerToken);
+  assert.equal(reviewerPasswordChange.status, 200, await reviewerPasswordChange.clone().text());
+  const reviewerSessionToken = (await reviewerPasswordChange.json() as { token: string }).token;
+  const otherLogin = await call('/api/auth/login', {
+    loginId: otherCreated.issuedCredentials.loginId,
+    password: otherCreated.issuedCredentials.temporaryPassword,
+  });
+  const otherToken = (await otherLogin.json() as { token: string }).token;
+  const otherPasswordChange = await call('/api/auth/change-password', {
+    currentPassword: otherCreated.issuedCredentials.temporaryPassword,
+    newPassword: 'OtherSafePass123!',
+  }, otherToken);
+  assert.equal(otherPasswordChange.status, 200, await otherPasswordChange.clone().text());
+  const otherSessionToken = (await otherPasswordChange.json() as { token: string }).token;
+
+  const grant = await call(`/api/documents/${created.id}/access`, {
+    memberIds: [reviewerCreated.member.id],
+    restrictAccess: true,
+  }, token);
+  assert.equal(grant.status, 200, await grant.clone().text());
+  const dueAt = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+  const taskResponse = await call(`/api/documents/${created.id}/review`, {
+    kind: 'task',
+    body: 'Verify the Indonesian translation.',
+    assignedTo: reviewerCreated.member.id,
+    dueAt,
+    mentionedMemberIds: [reviewerCreated.member.id],
+  }, token);
+  assert.equal(taskResponse.status, 201, await taskResponse.clone().text());
+  const task = (await taskResponse.json() as { item: { id: string; dueAt: string; assignedTo: string } }).item;
+  assert.equal(task.dueAt, dueAt);
+  assert.equal(task.assignedTo, reviewerCreated.member.id);
+  const reviewerReviews = await call(`/api/documents/${created.id}/review`, undefined, reviewerSessionToken, 'GET');
+  assert.equal(reviewerReviews.status, 200);
+  assert.equal((await reviewerReviews.json() as { items: { id: string }[] }).items[0].id, task.id);
+  const otherReviews = await call(`/api/documents/${created.id}/review`, undefined, otherSessionToken, 'GET');
+  assert.equal(otherReviews.status, 403);
+  const reviewerNotifications = await call('/api/notifications', undefined, reviewerSessionToken, 'GET');
+  const notifications = (await reviewerNotifications.json() as { notifications: { id: string; kind: string }[] }).notifications;
+  assert.equal(notifications[0]?.kind, 'review_assigned');
+  const markRead = await call(`/api/notifications/${notifications[0].id}/read`, {}, reviewerSessionToken);
+  assert.equal(markRead.status, 200);
   sqlite.close();
 });

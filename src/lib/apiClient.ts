@@ -8,6 +8,7 @@ import type {
   DispatchRecord,
   DocumentDesign,
   DocumentTemplate,
+  DocumentReviewItem,
   Member,
   MemberGroup,
   MemberRole,
@@ -15,6 +16,7 @@ import type {
   OfficialDocument,
   PrivacyAuditEntry,
   ShareLinkPayload,
+  UserNotification,
 } from '../types';
 
 // Bearer token held strictly in JS memory (zero cookies, zero localStorage/sessionStorage tokens)
@@ -100,7 +102,16 @@ export const apiClient = {
       templates: DocumentTemplate[];
       designLibrary?: DesignLibrary;
       auditLogs: PrivacyAuditEntry[];
+      notifications?: UserNotification[];
     }>('/api/bootstrap');
+  },
+  listNotifications() {
+    return apiFetch<{ notifications: UserNotification[] }>('/api/notifications');
+  },
+  markNotificationRead(notificationId: string) {
+    return apiFetch<{ ok: boolean }>(`/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+      method: 'POST',
+    });
   },
   saveGroup(payload: { code: string; name: string }) {
     return apiFetch<{ groups: MemberGroup[]; group: MemberGroup }>('/api/groups', {
@@ -159,6 +170,40 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(doc),
     });
+  },
+  listDocumentReviewItems(documentId: string) {
+    return apiFetch<{ items: DocumentReviewItem[] }>(
+      `/api/documents/${encodeURIComponent(documentId)}/review`
+    );
+  },
+  createDocumentReviewItem(
+    documentId: string,
+    payload: {
+      kind: DocumentReviewItem['kind'];
+      body: string;
+      parentItemId?: string;
+      anchorText?: string;
+      assignedTo?: string;
+      dueAt?: string;
+      mentionedMemberIds?: string[];
+    }
+  ) {
+    return apiFetch<{ item: DocumentReviewItem }>(
+      `/api/documents/${encodeURIComponent(documentId)}/review`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+  },
+  updateDocumentReviewItem(documentId: string, itemId: string, action: 'resolve' | 'accept' | 'reject') {
+    return apiFetch<{ item: DocumentReviewItem }>(
+      `/api/documents/${encodeURIComponent(documentId)}/review/${encodeURIComponent(itemId)}`,
+      { method: 'POST', body: JSON.stringify({ action }) }
+    );
+  },
+  setDocumentAccess(documentId: string, memberIds: string[], restrictAccess: boolean) {
+    return apiFetch<{ document: OfficialDocument }>(
+      `/api/documents/${encodeURIComponent(documentId)}/access`,
+      { method: 'POST', body: JSON.stringify({ memberIds, restrictAccess }) }
+    );
   },
   translateDocument(input: { title: string; htmlContent: string; sourceLang: Locale; targetLang: Locale }) {
     return apiFetch<{ translatedTitle: string; translatedHtml: string; mock: boolean }>('/api/translate', {

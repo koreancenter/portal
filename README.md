@@ -51,3 +51,8 @@ Apply database migrations to the configured D1 database before deploying schema-
 Apply through `0010_document_languages.sql` before deploying multilingual API
 changes. Back up the database first. Legacy content is copied into the Korean
 columns, including historical version snapshots.
+
+Apply `0011_document_review_and_access.sql` before deploying document review
+collaboration. It adds review threads, in-app notifications, and explicit
+per-document member access. Restricted documents are visible only to their
+author, administrators, approvers, recipients, and explicitly granted members.

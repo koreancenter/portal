@@ -205,6 +205,8 @@ export interface OfficialDocument {
   status: DocumentStatus;
   design: DocumentDesign;
   approvalSteps: ApprovalStep[];
+  accessMemberIds?: string[];
+  accessMode?: 'inherit' | 'restricted';
   attachments: AttachmentRef[];
   dispatches: DispatchRecord[];
   tags?: string[];
@@ -216,6 +218,44 @@ export interface OfficialDocument {
   verificationToken?: string;
   officialPdfKey?: string;
   officialPdfSha256?: string;
+}
+
+export type ReviewItemKind = 'comment' | 'suggestion' | 'task' | 'reply';
+export type ReviewItemStatus = 'open' | 'resolved' | 'accepted' | 'rejected';
+
+export interface DocumentReviewItem {
+  id: string;
+  documentId: string;
+  parentItemId?: string;
+  kind: ReviewItemKind;
+  body: string;
+  anchorText?: string;
+  assignedTo?: string;
+  dueAt?: string;
+  mentionedMemberIds: string[];
+  status: ReviewItemStatus;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NotificationKind =
+  | 'review_assigned'
+  | 'mentioned'
+  | 'review_reply'
+  | 'approval_requested'
+  | 'approval_updated'
+  | 'access_granted';
+
+export interface UserNotification {
+  id: string;
+  recipientId: string;
+  documentId: string;
+  reviewItemId?: string;
+  kind: NotificationKind;
+  title: string;
+  createdAt: string;
+  readAt?: string;
 }
 
 export interface DocumentTemplate {
@@ -250,6 +290,9 @@ export interface PrivacyAuditEntry {
     | 'doc_reverted'
     | 'doc_archived'
     | 'doc_deleted'
+    | 'doc_access_updated'
+    | 'review_item_created'
+    | 'review_item_updated'
     | 'group_updated'
     | 'group_deleted'
     | 'design_updated';
