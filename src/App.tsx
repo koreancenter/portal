@@ -5,7 +5,6 @@ import {
   Menu,
   Palette,
   PenTool,
-  Plus,
   Shield,
   Users,
 } from 'lucide-react';
@@ -687,23 +686,6 @@ export default function App() {
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <PWAInstallButton label={t.common.installApp} compact />
-            {canCompose && activeTab === 'composer' && (
-              <button
-                type="button"
-                aria-label={t.common.newDocument}
-                title={t.common.newDocument}
-                onClick={() => {
-                  if (!window.confirm(t.composer.newDocumentConfirm)) return;
-                  setEditingDoc(null);
-                  setComposerTemplate(null);
-                  setComposerInitialDesign(null);
-                  setComposerInstance((current) => current + 1);
-                }}
-                className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
           </div>
         </header>
 
@@ -834,11 +816,17 @@ export default function App() {
                 initialDesign={composerInitialDesign}
                 onSaveDocument={handleSaveDocument}
                 onSaveTemplate={handleSaveTemplate}
+                onCreateNewDocument={() => {
+                  if (!window.confirm(t.composer.newDocumentConfirm)) return;
+                  setEditingDoc(null);
+                  setComposerTemplate(null);
+                  setComposerInitialDesign(null);
+                  setComposerInstance((current) => current + 1);
+                }}
                 onOpenSavedDocument={(docId) => {
                   setSelectedDocId(docId);
                   setActiveTab('documents');
                 }}
-                onOpenDesignStudio={() => setActiveTab('design')}
               />
             )}
 

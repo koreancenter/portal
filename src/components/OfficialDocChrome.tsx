@@ -96,6 +96,7 @@ export const DocBackgroundLayers: React.FC<{ design: DocumentDesign }> = ({ desi
 
 interface DocApprovalTableProps {
   showApprovalBox: boolean;
+  approvalBoxLabels?: string[];
   approvalSteps: ApprovalStep[];
   paper: TranslationDict['paper'];
   onClick?: () => void;
@@ -104,12 +105,28 @@ interface DocApprovalTableProps {
 
 export const DocApprovalTable: React.FC<DocApprovalTableProps> = ({
   showApprovalBox,
+  approvalBoxLabels,
   approvalSteps,
   paper,
   onClick,
   title,
 }) => {
-  if (!showApprovalBox || approvalSteps.length === 0) return null;
+  const configuredLabels = approvalBoxLabels?.slice(0, 8).map((label, index) =>
+    label.trim() || String(index + 1)
+  ) ?? [];
+  const columns = configuredLabels.length > 0
+    ? configuredLabels.map((roleLabel, index) => ({
+        roleLabel,
+        step: approvalSteps[index],
+        key: `configured-${index}`,
+      }))
+    : approvalSteps.map((step) => ({
+        roleLabel: step.roleLabel,
+        step,
+        key: `step-${step.order}`,
+      }));
+
+  if (!showApprovalBox || columns.length === 0) return null;
 
   const tableContent = (
     <table
@@ -125,31 +142,31 @@ export const DocApprovalTable: React.FC<DocApprovalTableProps> = ({
           >
             {paper.approval}
           </th>
-          {approvalSteps.map((step) => (
+          {columns.map(({ roleLabel, key }) => (
             <th
-              key={step.order}
+              key={key}
               className="border border-neutral-400 bg-neutral-50 px-3 py-1 font-medium text-neutral-700 min-w-[64px]"
             >
-              {step.roleLabel}
+              {roleLabel}
             </th>
           ))}
         </tr>
         <tr>
-          {approvalSteps.map((step) => (
-            <td key={step.order} className="border border-neutral-400 px-2 py-1.5 align-middle">
-              <div className="font-semibold text-neutral-900">{step.approverName}</div>
+          {columns.map(({ step, key }) => (
+            <td key={key} className="border border-neutral-400 px-2 py-1.5 align-middle">
+              <div className="font-semibold text-neutral-900">{step?.approverName || '—'}</div>
               <div
                 className={`text-[10px] font-mono tabular-nums mt-0.5 ${
-                  step.status === 'approved'
+                  step?.status === 'approved'
                     ? 'text-emerald-700 font-semibold'
-                    : step.status === 'rejected'
+                    : step?.status === 'rejected'
                     ? 'text-red-700 font-semibold'
                     : 'text-neutral-400'
                 }`}
               >
-                {step.status === 'approved'
+                {step?.status === 'approved'
                   ? `${paper.approved} ${step.actedAt ? step.actedAt.slice(5, 10) : ''}`
-                  : step.status === 'rejected'
+                  : step?.status === 'rejected'
                   ? paper.rejected
                   : paper.pending}
               </div>
@@ -211,6 +228,7 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
   const approvalNode = (
     <DocApprovalTable
       showApprovalBox={showApprovalBox}
+      approvalBoxLabels={design.approvalBoxLabels}
       approvalSteps={approvalSteps}
       paper={paper}
       onClick={onApprovalClick}
@@ -240,7 +258,7 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
               className="doc-render-body doc-custom-section text-neutral-950"
               dangerouslySetInnerHTML={{ __html: safeCustomHeaderHtml }}
             />
-            {showApprovalBox && approvalSteps.length > 0 && (
+            {approvalNode && (
               <div className="flex justify-end pt-1">{approvalNode}</div>
             )}
           </div>
@@ -285,45 +303,25 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
         <p className="text-[11px] text-neutral-500 pt-1">
           {design.addressLine} · {design.contactLine}
         </p>
-        {showApprovalBox && approvalSteps.length > 0 &&
-          (onApprovalClick ? (
-            <button
-              type="button"
-              onClick={onApprovalClick}
-              className="pt-2 flex flex-wrap items-center justify-center gap-3 text-[11px] text-neutral-600 font-mono mx-auto cursor-pointer hover:text-neutral-950"
-            >
-              {approvalSteps.map((step) => (
-                <span key={step.order}>
-                  {step.roleLabel}: {step.approverName} (
-                  {step.status === 'approved' ? paper.approved : step.status === 'rejected' ? paper.rejected : paper.pending})
-                </span>
-              ))}
-            </button>
-          ) : (
-            <div className="pt-2 flex flex-wrap items-center justify-center gap-3 text-[11px] text-neutral-600 font-mono">
-              {approvalSteps.map((step) => (
-                <span key={step.order}>
-                  {step.roleLabel}: {step.approverName} (
-                  {step.status === 'approved' ? paper.approved : step.status === 'rejected' ? paper.rejected : paper.pending})
-                </span>
-              ))}
-            </div>
-          ))}
+        {approvalNode && <div className="flex justify-center pt-2">{approvalNode}</div>}
       </header>
     );
   }
 
   if (design.headerStyle === 'minimal') {
     return (
-      <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-neutral-300 pb-4">
-        <div>
-          <h1 className="text-lg font-bold text-neutral-950">{design.organizationTitle}</h1>
-          <p className="text-[11px] text-neutral-500">{design.organizationSubtitle}</p>
+      <header className="border-b border-neutral-300 pb-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-4">
+          <div>
+            <h1 className="text-lg font-bold text-neutral-950">{design.organizationTitle}</h1>
+            <p className="text-[11px] text-neutral-500">{design.organizationSubtitle}</p>
+          </div>
+          <div className="text-right font-mono text-[11px] text-neutral-600 tabular-nums">
+            <div>{docNumber}</div>
+            <div>{paper[securityLevel]}</div>
+          </div>
         </div>
-        <div className="text-right font-mono text-[11px] text-neutral-600 tabular-nums">
-          <div>{docNumber}</div>
-          <div>{paper[securityLevel]}</div>
-        </div>
+        {approvalNode && <div className="flex justify-end pt-2">{approvalNode}</div>}
       </header>
     );
   }

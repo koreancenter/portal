@@ -93,6 +93,7 @@ export interface DocumentDesign {
   contactLine: string;
   showSeal: boolean;
   showApprovalBox?: boolean;
+  approvalBoxLabels?: string[];
   sealLabel: string;
   watermarkText: string;
   density: 'compact' | 'standard';

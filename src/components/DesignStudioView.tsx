@@ -10,6 +10,7 @@ import {
   ImagePlus,
   Layers,
   LayoutPanelTop,
+  ListChecks,
   Maximize2,
   Minimize2,
   PanelBottom,
@@ -61,7 +62,7 @@ interface DesignStudioViewProps {
   onComposeWithDesign: (design: DocumentDesign) => void;
 }
 
-type StudioTab = 'headers' | 'footers' | 'assets' | 'background';
+type StudioTab = 'headers' | 'footers' | 'assets' | 'approval' | 'background';
 
 interface PresetDraft {
   id?: string;
@@ -625,7 +626,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Minimalist Studio Header + Unified Icon Navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--kcn-border)] pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)]">
           {t.design.title}
         </h1>
@@ -635,13 +636,14 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
           <div
             role="tablist"
             aria-label={t.design.title}
-            className="inline-flex items-center gap-1 rounded-xl border border-[var(--kcn-border)] bg-[var(--kcn-surface)] p-1"
+            className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5"
           >
             {(
               [
                 { id: 'headers', label: t.design.tabHeaders, icon: LayoutPanelTop },
                 { id: 'footers', label: t.design.tabFooters, icon: PanelBottom },
                 { id: 'assets', label: t.design.tabAssets, icon: Stamp },
+                { id: 'approval', label: t.design.approvalDesignerTab, icon: ListChecks },
                 { id: 'background', label: t.design.tabBackground, icon: Layers },
               ] as const
             ).map(({ id, label, icon: Icon }) => (
@@ -656,7 +658,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                   clearMessages();
                   setActiveTab(id);
                 }}
-                className={`inline-flex items-center justify-center w-10 h-10 sm:w-9 sm:h-8 rounded-lg transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center w-9 h-9 rounded-md transition-colors cursor-pointer ${
                   activeTab === id
                     ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]'
                     : 'text-[var(--kcn-text-muted)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-text)]'
@@ -667,28 +669,30 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             ))}
           </div>
 
-          <span className="h-5 w-px bg-[var(--kcn-border)] mx-0.5" aria-hidden="true" />
+          <div className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5">
+            <button
+              type="button"
+              disabled={busy}
+              title={t.design.saveDefaultDesignBtn}
+              aria-label={t.design.saveDefaultDesignBtn}
+              onClick={handleSaveDefaultDesignClick}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] disabled:opacity-45 transition-colors cursor-pointer shrink-0"
+            >
+              <Save className="w-4 h-4" />
+            </button>
+          </div>
 
-          <button
-            type="button"
-            disabled={busy}
-            title={t.design.saveDefaultDesignBtn}
-            aria-label={t.design.saveDefaultDesignBtn}
-            onClick={handleSaveDefaultDesignClick}
-            className={`${iconBtnBase} w-10 h-10 sm:w-9 sm:h-9`}
-          >
-            <Save className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            title={t.design.useInComposerBtn}
-            aria-label={t.design.useInComposerBtn}
-            onClick={() => onComposeWithDesign(livePreviewDesign)}
-            className={`${iconBtnPrimary} w-10 h-10 sm:w-9 sm:h-9`}
-          >
-            <PenLine className="w-4 h-4" />
-          </button>
+          <div className="inline-flex items-center rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent)] p-0.5">
+            <button
+              type="button"
+              title={t.design.useInComposerBtn}
+              aria-label={t.design.useInComposerBtn}
+              onClick={() => onComposeWithDesign(livePreviewDesign)}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors cursor-pointer shrink-0"
+            >
+              <PenLine className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -949,7 +953,102 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             </div>
           )}
 
-          {/* TAB 4: Background & Base Style */}
+          {/* TAB 4: Approval Box Designer */}
+          {activeTab === 'approval' && (
+            <div className="space-y-4">
+              <section className="rounded-xl border border-[var(--kcn-border)] bg-[var(--kcn-surface)] p-4 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--kcn-text)]">
+                      {t.design.approvalDesignerHeading}
+                    </h2>
+                    <p className="mt-1 text-xs text-[var(--kcn-text-muted)]">
+                      {t.design.approvalDesignerDescription}
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--kcn-text)] cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={baseDesign.showApprovalBox !== false}
+                      onChange={(e) =>
+                        setBaseDesign({ ...baseDesign, showApprovalBox: e.target.checked })
+                      }
+                      className="w-3.5 h-3.5 accent-[var(--kcn-accent)]"
+                    />
+                    <span>{t.design.showApprovalBoxLabel}</span>
+                  </label>
+                </div>
+
+                <div className="max-w-[220px]">
+                  <label
+                    htmlFor="approval-box-count"
+                    className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1"
+                  >
+                    {t.design.approvalBoxCount}
+                  </label>
+                  <select
+                    id="approval-box-count"
+                    value={baseDesign.approvalBoxLabels?.length || 1}
+                    onChange={(e) => {
+                      const count = Number(e.target.value);
+                      const current = baseDesign.approvalBoxLabels ?? [];
+                      const next = Array.from({ length: count }, (_, index) =>
+                        current[index] || `${t.design.approvalBoxTitle} ${index + 1}`
+                      );
+                      setBaseDesign({ ...baseDesign, approvalBoxLabels: next });
+                    }}
+                    disabled={baseDesign.showApprovalBox === false}
+                    className="w-full rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-3 py-2 text-sm text-[var(--kcn-text)] disabled:opacity-50"
+                  >
+                    {Array.from({ length: 8 }, (_, index) => index + 1).map((count) => (
+                      <option key={count} value={count}>{count}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(baseDesign.approvalBoxLabels ?? []).map((label, index) => (
+                    <div key={index}>
+                      <label
+                        htmlFor={`approval-box-label-${index}`}
+                        className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1"
+                      >
+                        {t.design.approvalBoxTitle} {index + 1}
+                      </label>
+                      <input
+                        id={`approval-box-label-${index}`}
+                        type="text"
+                        value={label}
+                        maxLength={24}
+                        disabled={baseDesign.showApprovalBox === false}
+                        onChange={(e) => {
+                          const next = [...(baseDesign.approvalBoxLabels ?? [])];
+                          next[index] = e.target.value;
+                          setBaseDesign({ ...baseDesign, approvalBoxLabels: next });
+                        }}
+                        placeholder={t.design.approvalBoxPlaceholder}
+                        className="w-full rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-3 py-2 text-sm text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] disabled:opacity-50 focus:outline-none focus:border-[var(--kcn-accent)]"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={busy || baseDesign.showApprovalBox === false}
+                    onClick={handleSaveDefaultDesignClick}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[var(--kcn-accent)] px-3.5 py-2 text-sm font-semibold text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 transition-colors"
+                  >
+                    <Save className="w-4 h-4" aria-hidden="true" />
+                    {t.design.saveDefaultDesignBtn}
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* TAB 5: Background & Base Style */}
           {activeTab === 'background' && (
             <div className="space-y-4">
               <section className="rounded-xl border border-[var(--kcn-border)] bg-[var(--kcn-surface)] p-4 space-y-3.5">
@@ -1292,24 +1391,14 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             bodyHtml="<p>1. 귀 기관(지부)의 무궁한 발전을 기원합니다.</p><p>2. 본부 및 해외 지부 간 협력 강화를 위해 아래와 같이 정례 협의회를 개최하오니 참석 명단을 회신하여 주시기 바랍니다.</p><p>끝.</p>"
             design={livePreviewDesign}
             documentStatus="approved"
-            approvalSteps={[
-              {
-                order: 1,
-                roleLabel: '검토',
-                approverId: 'preview-1',
-                approverName: '사무총장',
-                status: 'approved',
-                actedAt: new Date().toISOString(),
-              },
-              {
-                order: 2,
-                roleLabel: '결재',
-                approverId: 'preview-2',
-                approverName: '의장',
-                status: 'approved',
-                actedAt: new Date().toISOString(),
-              },
-            ]}
+            approvalSteps={(baseDesign.approvalBoxLabels ?? []).map((roleLabel, index) => ({
+              order: index + 1,
+              roleLabel,
+              approverId: `preview-${index + 1}`,
+              approverName: ['담당자', '팀장', '본부장', '대표', '—'][index] ?? '—',
+              status: 'approved',
+              actedAt: new Date().toISOString(),
+            }))}
           />
         </div>
       </div>

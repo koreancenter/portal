@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookmarkPlus,
   FileCheck2,
+  FileText,
   Palette,
   Plus,
   Printer,
@@ -81,8 +82,8 @@ interface ComposerViewProps {
   initialDesign?: DocumentDesign | null;
   onSaveDocument: (doc: Partial<OfficialDocument>) => Promise<OfficialDocument | null>;
   onSaveTemplate: (tpl: Omit<DocumentTemplate, 'id' | 'createdAt'>) => Promise<void>;
+  onCreateNewDocument: () => void;
   onOpenSavedDocument: (docId: string) => void;
-  onOpenDesignStudio: () => void;
 }
 
 export const ComposerView: React.FC<ComposerViewProps> = ({
@@ -98,8 +99,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   initialDesign,
   onSaveDocument,
   onSaveTemplate,
+  onCreateNewDocument,
   onOpenSavedDocument,
-  onOpenDesignStudio,
 }) => {
   const approvableMembers = useMemo(
     () => members.filter((m) => m.status === 'active' && (m.role === 'approver' || m.role === 'admin')),
@@ -210,14 +211,20 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   const [mode, setMode] = useState<'write' | 'preview'>('write');
   const [pageZoom, setPageZoom] = useState<number>(100);
+  const printAfterPreviewRef = useRef(false);
   const [directoryTarget, setDirectoryTarget] = useState<'recipient' | 'cc' | null>(null);
   const [showTemplateDialog, setShowTemplateDialog] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'preview' || !printAfterPreviewRef.current) return;
+    printAfterPreviewRef.current = false;
+    window.requestAnimationFrame(() => window.print());
+  }, [mode]);
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [lastAutosavedAt, setLastAutosavedAt] = useState<string | null>(null);
   const [recoverableDraft, setRecoverableDraft] = useState<ComposerAutosaveDraft | null>(null);
   const [isDictating, setIsDictating] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -407,7 +414,6 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       };
       localDb.saveAutosaveDraft(record).then(() => {
         lastSavedFingerprintRef.current = fp;
-        setLastAutosavedAt(nowIso);
         setRecoverableDraft(null);
       });
     }, AUTOSAVE_INTERVAL_MS);
@@ -437,7 +443,6 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     setDesign({ ...DEFAULT_DOCUMENT_DESIGN, ...(recoverableDraft.design || {}) });
     setSelectedApproverIds([...(recoverableDraft.selectedApproverIds ?? [])]);
     lastSavedFingerprintRef.current = computeDraftFingerprint(recoverableDraft);
-    setLastAutosavedAt(recoverableDraft.savedAt);
     setRecoverableDraft(null);
     setFeedback(t.composer.autosaveRestoredNotice);
   };
@@ -594,7 +599,6 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           docId: saved.id,
           docNumber: saved.docNumber,
         });
-        setLastAutosavedAt(null);
         setRecoverableDraft(null);
         await localDb.deleteAutosaveDraft(previousKey);
         if (savedKey !== previousKey) {
@@ -640,69 +644,111 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   return (
     <div className="space-y-4 sm:space-y-6">
       {/* Header & Top Action Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4 sm:pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)]">{t.composer.title}</h1>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            aria-label={t.composer.saveTemplateBtn}
-            title={t.composer.saveTemplateBtn}
-            onClick={() => setShowTemplateDialog(true)}
-            className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
+          <div
+            role="group"
+            aria-label={`${t.common.newDocument}, ${t.composer.saveTemplateBtn}`}
+            className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5"
           >
-            <BookmarkPlus className="w-4 h-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            aria-label={t.composer.saveDraftBtn}
-            title={t.composer.saveDraftBtn}
-            onClick={() => handleSave(false)}
-            className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+            <button
+              type="button"
+              aria-label={t.common.newDocument}
+              title={t.common.newDocument}
+              onClick={onCreateNewDocument}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={t.composer.saveTemplateBtn}
+              title={t.composer.saveTemplateBtn}
+              onClick={() => setShowTemplateDialog(true)}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
+            >
+              <BookmarkPlus className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div
+            role="group"
+            aria-label={`${t.composer.saveDraftBtn}, ${t.composer.tabPreview}, ${t.common.print}`}
+            className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5"
           >
-            <Save className="w-4 h-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            disabled={busy}
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={t.composer.saveDraftBtn}
+              title={t.composer.saveDraftBtn}
+              onClick={() => handleSave(false)}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+            >
+              <Save className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={t.composer.tabPreview}
+              title={t.composer.tabPreview}
+              aria-pressed={mode === 'preview'}
+              onClick={() => setMode((current) => current === 'preview' ? 'write' : 'preview')}
+              className={`inline-flex items-center justify-center rounded-md w-9 h-9 transition-colors shrink-0 cursor-pointer ${
+                mode === 'preview'
+                  ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]'
+                  : 'text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)]'
+              }`}
+            >
+              <FileText className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={t.common.print}
+              title={t.common.print}
+              onClick={() => {
+                if (mode === 'preview') {
+                  window.print();
+                  return;
+                }
+                printAfterPreviewRef.current = true;
+                setMode('preview');
+              }}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors cursor-pointer shrink-0"
+            >
+              <Printer className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div
+            role="group"
             aria-label={t.composer.submitApprovalBtn}
-            title={t.composer.submitApprovalBtn}
-            onClick={() => handleSave(true)}
-            className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+            className="inline-flex items-center rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent)] p-0.5"
           >
-            <FileCheck2 className="w-4 h-4" aria-hidden="true" />
-          </button>
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={t.composer.submitApprovalBtn}
+              title={t.composer.submitApprovalBtn}
+              onClick={() => handleSave(true)}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+            >
+              <FileCheck2 className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Mode Switcher + Template Quick Loader */}
-      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3">
-        <div className="grid grid-cols-2 sm:flex items-center gap-1 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-1 w-full sm:w-auto">
-          {(['write', 'preview'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setMode(tab)}
-              className={`min-h-[40px] sm:min-h-0 px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                mode === tab
-                  ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] font-semibold'
-                  : 'text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
-              }`}
-            >
-              {tab === 'write' ? t.composer.tabWrite : t.composer.tabPreview}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
+      {/* Document Utility Controls */}
+      <div className="grid grid-cols-1 lg:items-center gap-2.5 sm:gap-3">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 sm:gap-3 w-full min-w-0">
           {/* Page Zoom Slider (50% - 150%) */}
           <div
             role="group"
             aria-label={t.composer.zoomLabel}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-2 py-1 min-h-[40px] sm:min-h-0 shrink-0"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-1.5 sm:px-2 py-1 min-h-[40px] sm:min-h-0 shrink-0"
           >
             <button
               type="button"
@@ -722,7 +768,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               value={pageZoom}
               aria-label={t.composer.zoomLabel}
               onChange={(e) => setPageZoom(Number(e.target.value))}
-              className="w-20 sm:w-28 h-1.5 accent-[var(--kcn-accent)] cursor-pointer"
+              className="hidden sm:block w-20 sm:w-28 h-1.5 accent-[var(--kcn-accent)] cursor-pointer"
             />
             <button
               type="button"
@@ -751,7 +797,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             onChange={(e) => {
               if (e.target.value) handleApplyTemplate(e.target.value);
             }}
-            className="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3.5 py-2 text-base sm:text-sm text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
+            className="w-full min-w-0 sm:w-auto min-h-[40px] sm:min-h-0 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-2.5 sm:px-3.5 py-2 text-sm text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
           >
             <option value="">{t.composer.loadTemplateLabel}...</option>
             {templates.map((tpl) => (
@@ -761,33 +807,13 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             ))}
           </select>
 
-          {mode === 'preview' && (
-            <button
-              type="button"
-              aria-label={t.common.print}
-              title={t.common.print}
-              onClick={() => window.print()}
-              className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors cursor-pointer shrink-0"
-            >
-              <Printer className="w-4 h-4" aria-hidden="true" />
-            </button>
-          )}
-
-          <span
-            aria-live="polite"
-            className="font-mono text-xs tabular-nums text-[var(--kcn-text-muted)] whitespace-nowrap hidden sm:inline"
-          >
-            {lastAutosavedAt
-              ? `${t.composer.autosavedAt} · ${new Date(lastAutosavedAt).toTimeString().slice(0, 8)}`
-              : t.composer.autosaveIdle}
-          </span>
         </div>
       </div>
 
       {/* Per-Document Design Preset Selector Bar */}
       <section
         aria-label={t.design.selectorBarTitle}
-        className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-4 py-3 space-y-2.5"
+        className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 sm:px-4 py-3 space-y-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2 text-xs font-bold text-[var(--kcn-text)]">
@@ -806,17 +832,10 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               />
               <span>{t.design.showApprovalBoxLabel}</span>
             </label>
-            <button
-              type="button"
-              onClick={onOpenDesignStudio}
-              className="text-xs font-semibold text-[var(--kcn-accent)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {t.design.manageDesignBtn} →
-            </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-5 gap-2 sm:gap-2.5">
           {/* Header Preset Selector */}
           <div>
             <label className="block text-[11px] font-semibold text-[var(--kcn-text-muted)] mb-1">
@@ -969,6 +988,89 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             </select>
           </div>
         </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-[var(--kcn-border-strong)] pt-2.5">
+          <div
+            role="group"
+            aria-label={t.paper.languages}
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-2"
+          >
+            <span className="text-xs font-semibold text-[var(--kcn-text)]">{t.paper.languages}</span>
+            {DOCUMENT_LANGUAGES.map((lang) => (
+              <label key={lang} className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--kcn-text)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(translations[lang])}
+                  disabled={busy || lang === defaultLang}
+                  onChange={(event) => {
+                    if (event.target.checked) {
+                      setTranslations((prev) => ({ ...prev, [lang]: { title: '', bodyHtml: '' } }));
+                    } else if (window.confirm(t.paper.removeLanguageConfirm)) {
+                      setTranslations((prev) => {
+                        const next = { ...prev };
+                        delete next[lang];
+                        return next;
+                      });
+                      if (activeLang === lang) {
+                        stopDictation();
+                        setActiveLang(defaultLang);
+                      }
+                    }
+                  }}
+                  className="h-3.5 w-3.5 accent-[var(--kcn-accent)]"
+                />
+                {lang.toUpperCase()}
+              </label>
+            ))}
+            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--kcn-text-muted)]">
+              <span>{t.paper.defaultLanguage}</span>
+              <select
+                value={defaultLang}
+                disabled={busy}
+                onChange={(event) => setDefaultLang(event.target.value as Locale)}
+                className="rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-1.5 py-1 text-xs text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)]"
+              >
+                {DOCUMENT_LANGUAGES.filter((lang) => translations[lang]).map((lang) => (
+                  <option key={lang} value={lang}>{lang.toUpperCase()}</option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={handleAutoDraft}
+              disabled={busy || DOCUMENT_LANGUAGES.filter((lang) => translations[lang]).length < 2}
+              className="rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2 py-1 text-xs font-medium text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] disabled:opacity-50 transition-colors"
+            >
+              {t.paper.autoDraft}
+            </button>
+          </div>
+
+          <div
+            role="group"
+            aria-label={t.paper.editLanguage}
+            className="flex flex-wrap items-center gap-1.5 sm:ml-auto"
+          >
+            {DOCUMENT_LANGUAGES.filter((lang) => translations[lang]).map((lang) => (
+              <button
+                key={lang}
+                type="button"
+                aria-pressed={activeLang === lang}
+                disabled={busy}
+                onClick={() => {
+                  stopDictation();
+                  setActiveLang(lang);
+                }}
+                className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  activeLang === lang
+                    ? 'border-[var(--kcn-accent)] bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]'
+                    : 'border-[var(--kcn-border-strong)] text-[var(--kcn-text-muted)] hover:border-[var(--kcn-accent)]'
+                }`}
+              >
+                {lang.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
       {recoverableDraft && (
@@ -1015,58 +1117,6 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           {feedback}
         </p>
       )}
-
-      <section className="space-y-3 rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-4">
-        <fieldset className="flex flex-wrap items-center gap-4" disabled={busy}>
-          <legend className="text-sm font-semibold">{t.paper.languages}</legend>
-          {DOCUMENT_LANGUAGES.map((lang) => (
-            <label key={lang} className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={Boolean(translations[lang])}
-                disabled={lang === defaultLang}
-                onChange={(event) => {
-                  if (event.target.checked) {
-                    setTranslations((prev) => ({ ...prev, [lang]: { title: '', bodyHtml: '' } }));
-                  } else if (window.confirm(t.paper.removeLanguageConfirm)) {
-                    setTranslations((prev) => {
-                      const next = { ...prev };
-                      delete next[lang];
-                      return next;
-                    });
-                    if (activeLang === lang) {
-                      stopDictation();
-                      setActiveLang(defaultLang);
-                    }
-                  }
-                }}
-              />
-              {lang.toUpperCase()}
-            </label>
-          ))}
-          <label className="flex items-center gap-2 text-sm">
-            {t.paper.defaultLanguage}
-            <select value={defaultLang} onChange={(event) => setDefaultLang(event.target.value as Locale)}>
-              {DOCUMENT_LANGUAGES.filter((lang) => translations[lang]).map((lang) => (
-                <option key={lang} value={lang}>{lang.toUpperCase()}</option>
-              ))}
-            </select>
-          </label>
-          <button type="button" onClick={handleAutoDraft} disabled={DOCUMENT_LANGUAGES.filter((lang) => translations[lang]).length < 2}
-            className="rounded-lg border border-[var(--kcn-border-strong)] px-3 py-1.5 text-sm disabled:opacity-50">
-            {t.paper.autoDraft}
-          </button>
-        </fieldset>
-        <div role="group" aria-label={t.paper.editLanguage} className="flex flex-wrap gap-2">
-          {DOCUMENT_LANGUAGES.filter((lang) => translations[lang]).map((lang) => (
-            <button key={lang} type="button" aria-pressed={activeLang === lang} disabled={busy}
-              onClick={() => { stopDictation(); setActiveLang(lang); }}
-              className={`rounded-full border px-3 py-1 text-sm ${activeLang === lang ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]' : 'border-[var(--kcn-border-strong)]'}`}>
-              {lang.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      </section>
 
       {/* TAB 1: Direct WYSIWYG Official Document Paper Canvas */}
       {mode === 'write' && (

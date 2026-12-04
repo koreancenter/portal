@@ -291,6 +291,7 @@ const DEFAULT_DESIGN: DocumentDesign = {
   contactLine: 'portal.koreancenter.net · secretariat@koreancenter.net',
   showSeal: true,
   showApprovalBox: true,
+  approvalBoxLabels: ['담당', '팀장', '본부장', '대표'],
   sealLabel: '한국센터글로벌네트워크 직인',
   watermarkText: '',
   density: 'standard',

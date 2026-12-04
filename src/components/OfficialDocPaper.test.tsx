@@ -69,3 +69,16 @@ test('diplomatic letterheads localize security and approval statuses', () => {
   assert.ok(markup.includes('Ditolak'));
   assert.ok(markup.includes('Menunggu'));
 });
+
+test('approval box uses configured column count and titles without requiring approval steps', () => {
+  const design = {
+    ...props.design,
+    approvalBoxLabels: ['Staff', 'Manager', 'Department Head', 'CEO'],
+  };
+  const markup = renderToStaticMarkup(
+    <OfficialDocPaper {...props} design={design} approvalSteps={[]} paper={TRANSLATIONS.en.paper} />
+  );
+
+  for (const label of design.approvalBoxLabels) assert.ok(markup.includes(label), label);
+  assert.equal((markup.match(/min-w-\[64px\]/g) ?? []).length, design.approvalBoxLabels.length);
+});
