@@ -1,4 +1,6 @@
 import type {
+  Announcement,
+  AnnouncementInput,
   AttachmentRef,
   AuthUser,
   DesignAsset,
@@ -19,11 +21,33 @@ import type {
   UserNotification,
 } from '../types';
 
-// Bearer token held strictly in JS memory (zero cookies, zero localStorage/sessionStorage tokens)
-let inMemoryToken: string | null = null;
+const AUTH_TOKEN_STORAGE_KEY = 'kcn-portal-auth-token';
+
+function loadStoredAuthToken(): string | null {
+  try {
+    return sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+let inMemoryToken: string | null = loadStoredAuthToken();
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
+  try {
+    if (token) {
+      sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch (error) {
+    console.error('Failed to persist the authentication session.', error);
+  }
+}
+
+export function hasAuthToken(): boolean {
+  return Boolean(inMemoryToken);
 }
 
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -61,6 +85,9 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
 }
 
 export const apiClient = {
+  getCurrentSession() {
+    return apiFetch<{ user: AuthUser }>('/api/auth/session');
+  },
   getAuthStatus() {
     return apiFetch<{ initialized: boolean; adminLoginId: string; runtime: string }>('/api/auth/status');
   },
@@ -103,7 +130,27 @@ export const apiClient = {
       designLibrary?: DesignLibrary;
       auditLogs: PrivacyAuditEntry[];
       notifications?: UserNotification[];
+      announcements?: Announcement[];
     }>('/api/bootstrap');
+  },
+  listAnnouncements() {
+    return apiFetch<{ announcements: Announcement[] }>('/api/announcements');
+  },
+  saveAnnouncement(input: AnnouncementInput & { id?: string }) {
+    return apiFetch<{ announcement: Announcement; announcements: Announcement[] }>('/api/announcements', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteAnnouncement(id: string) {
+    return apiFetch<{ announcements: Announcement[] }>(`/api/announcements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  markAnnouncementRead(id: string) {
+    return apiFetch<{ announcement: Announcement }>(`/api/announcements/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+    });
   },
   listNotifications() {
     return apiFetch<{ notifications: UserNotification[] }>('/api/notifications');

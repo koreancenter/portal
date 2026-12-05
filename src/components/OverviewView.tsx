@@ -10,15 +10,19 @@ import {
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import type {
+  Announcement,
+  AnnouncementInput,
   AuthUser,
   DocumentTemplate,
   Member,
+  MemberGroup,
   MemberRole,
   OfficialDocument,
   PrivacyAuditEntry,
   UserNotification,
 } from '../types';
 import { getDocumentStatusLabel } from '../utils/docLabels';
+import { AnnouncementsPanel } from './AnnouncementsPanel';
 import type { WorkspaceTab } from './WorkspaceSidebar';
 
 interface OverviewViewProps {
@@ -29,8 +33,13 @@ interface OverviewViewProps {
   templates: DocumentTemplate[];
   auditLogs: PrivacyAuditEntry[];
   notifications: UserNotification[];
+  announcements: Announcement[];
+  groups: MemberGroup[];
   onOpenDocument: (docId: string) => void;
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
+  onSaveAnnouncement: (input: AnnouncementInput & { id?: string }) => Promise<Announcement>;
+  onDeleteAnnouncement: (announcementId: string) => Promise<void>;
+  onMarkAnnouncementRead: (announcementId: string) => Promise<void>;
   onEditDocument: (doc: OfficialDocument) => void;
   onUseTemplate: (tpl: DocumentTemplate) => void;
   onOpenChangePassword: () => void;
@@ -61,8 +70,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   templates,
   auditLogs,
   notifications,
+  announcements,
+  groups,
   onOpenDocument,
   onMarkNotificationRead,
+  onSaveAnnouncement,
+  onDeleteAnnouncement,
+  onMarkAnnouncementRead,
   onEditDocument,
   onUseTemplate,
   onOpenChangePassword,
@@ -373,6 +387,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           )}
         </div>
       </div>
+
+      <AnnouncementsPanel
+        t={t}
+        currentUser={currentUser}
+        groups={groups}
+        announcements={announcements}
+        onSave={onSaveAnnouncement}
+        onDelete={onDeleteAnnouncement}
+        onMarkRead={onMarkAnnouncementRead}
+      />
 
       <section aria-label={t.overview.notificationTitle} className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-4 sm:p-5">
         <div className="flex items-center justify-between gap-3">

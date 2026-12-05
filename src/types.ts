@@ -38,6 +38,44 @@ export interface Member {
   updatedAt: string;
 }
 
+export type AnnouncementPriority = 'normal' | 'important' | 'urgent';
+export type AnnouncementStatus = 'draft' | 'published' | 'archived';
+export type AnnouncementAudienceScope = 'organization' | 'groups';
+
+export interface Announcement {
+  id: string;
+  title: string;
+  bodyHtml: string;
+  authorId: string;
+  authorLoginId: string;
+  authorName: string;
+  audienceScope: AnnouncementAudienceScope;
+  groupCodes: string[];
+  priority: AnnouncementPriority;
+  status: AnnouncementStatus;
+  pinned: boolean;
+  publishAt?: string;
+  expiresAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt?: string;
+  readAt?: string;
+  canManage: boolean;
+}
+
+export type AnnouncementInput = Pick<
+  Announcement,
+  | 'title'
+  | 'bodyHtml'
+  | 'audienceScope'
+  | 'groupCodes'
+  | 'priority'
+  | 'status'
+  | 'pinned'
+  | 'publishAt'
+  | 'expiresAt'
+>;
+
 export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
 export type DocumentDirection = 'outbound' | 'inbound';
 export type DocumentStatus =
@@ -296,6 +334,9 @@ export interface PrivacyAuditEntry {
     | 'review_item_updated'
     | 'group_updated'
     | 'group_deleted'
+    | 'announcement_created'
+    | 'announcement_updated'
+    | 'announcement_deleted'
     | 'design_updated';
   targetId: string;
   detail: string;

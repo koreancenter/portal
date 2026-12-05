@@ -14,6 +14,7 @@ export interface ComposerDraftSnapshot {
   recipientOrg: string;
   recipientName: string;
   recipientEmail: string;
+  recipientMemberIds: string[];
   ccLine: string;
   tags: string[];
   bodyHtml: string;
@@ -48,6 +49,7 @@ export function computeDraftFingerprint(draft: ComposerDraftSnapshot): string {
     recipientOrg: draft.recipientOrg,
     recipientName: draft.recipientName,
     recipientEmail: draft.recipientEmail,
+    recipientMemberIds: draft.recipientMemberIds,
     ccLine: draft.ccLine,
     tags: draft.tags,
     bodyHtml: draft.bodyHtml,

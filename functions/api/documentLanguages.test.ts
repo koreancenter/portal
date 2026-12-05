@@ -24,7 +24,6 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
   ) VALUES ('legacy-v1', 'legacy', 1, 'KCN-LEGACY', 'Legacy', 'notice', 'A', 'Org',
     'B', 'Org', '<p>Legacy body</p>', 'internal', 'draft', '{}', 'kcn-admin', '2026')`);
   migration('0010_document_languages.sql');
-  migration('0011_document_review_and_access.sql');
   for (const table of ['official_documents', 'document_versions']) {
     const row = sqlite.prepare(`SELECT default_lang, title_ko, content_ko, title_en FROM ${table}`).get();
     assert.equal(row?.default_lang, 'ko');
@@ -32,6 +31,8 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
     assert.equal(row?.content_ko, '<p>Legacy body</p>');
     assert.equal(row?.title_en, null);
   }
+  migration('0011_document_review_and_access.sql');
+  migration('0012_announcements.sql');
 
   const db = {
     prepare(query: string) {
@@ -66,6 +67,20 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
   const login = await call('/api/auth/login', { loginId: 'kcn-admin', password: 'synthetic-test-password' });
   assert.equal(login.status, 200);
   const { token } = await login.json() as { token: string };
+  const restoredSession = await call('/api/auth/session', undefined, token, 'GET');
+  assert.equal(restoredSession.status, 200);
+  const restoredUser = (await restoredSession.json() as {
+    user: { id: string; loginId: string };
+  }).user;
+  assert.deepEqual(restoredUser, {
+    id: 'admin-root',
+    loginId: 'kcn-admin',
+    fullName: '한국센터 중앙관리자',
+    role: 'admin',
+    branchCode: 'HQ',
+    branchName: '서울 본부',
+    passwordManagedByEnv: true,
+  });
   const translations = {
     ko: { title: '제목', bodyHtml: '<p>본문</p>' },
     en: { title: 'Title', bodyHtml: '<table class="x"><tr><td>Body</td></tr></table>' },
@@ -187,5 +202,83 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
   assert.equal(notifications[0]?.kind, 'review_assigned');
   const markRead = await call(`/api/notifications/${notifications[0].id}/read`, {}, reviewerSessionToken);
   assert.equal(markRead.status, 200);
+
+  const approverResponse = await call('/api/members', {
+    loginId: 'approval-only',
+    fullName: 'Approval Only',
+    email: 'approval-only@example.test',
+    phone: '',
+    organization: 'KCN',
+    branchCode: 'HQ',
+    branchName: 'Headquarters',
+    title: 'Approver',
+    role: 'approver',
+    jurisdiction: 'KR',
+    consentPipa: true,
+    consentUuPdp: true,
+    consentCrossBorder: false,
+  }, token);
+  assert.equal(approverResponse.status, 201, await approverResponse.clone().text());
+  const approverCreated = await approverResponse.json() as {
+    member: { id: string };
+    issuedCredentials: { loginId: string; temporaryPassword: string };
+  };
+  const approverLogin = await call('/api/auth/login', {
+    loginId: approverCreated.issuedCredentials.loginId,
+    password: approverCreated.issuedCredentials.temporaryPassword,
+  });
+  const approverInitialToken = (await approverLogin.json() as { token: string }).token;
+  const approverPasswordChange = await call('/api/auth/change-password', {
+    currentPassword: approverCreated.issuedCredentials.temporaryPassword,
+    newPassword: 'ApproverSafePass123!',
+  }, approverInitialToken);
+  assert.equal(approverPasswordChange.status, 200, await approverPasswordChange.clone().text());
+  const approverToken = (await approverPasswordChange.json() as { token: string }).token;
+
+  const deliveryDoc = await call('/api/documents', {
+    docNumber: 'KCN-TEST-RECIPIENT',
+    defaultLang: 'ko',
+    translations: { ko: { title: '수신자 분리 검증', bodyHtml: '<p>본문</p>' } },
+    recipientName: 'Recipient Only',
+    recipientOrg: 'KCN',
+    recipientEmail: 'reviewer-one@example.test',
+    recipientMemberIds: [reviewerCreated.member.id],
+    status: 'pending_approval',
+    approvalSteps: [{
+      order: 1,
+      roleLabel: '결재',
+      approverId: approverCreated.member.id,
+      approverName: 'Approval Only',
+      status: 'pending',
+    }],
+  }, token);
+  assert.equal(deliveryDoc.status, 201, await deliveryDoc.clone().text());
+  const recipientDocument = (await deliveryDoc.json() as { document: { id: string } }).document;
+  const approval = await call(`/api/documents/${recipientDocument.id}/approval`, {
+    decision: 'approved',
+    comment: '',
+  }, approverToken);
+  assert.equal(approval.status, 200, await approval.clone().text());
+  const portalDispatch = await call(`/api/documents/${recipientDocument.id}/dispatch`, {
+    channel: 'portal',
+    target: 'KCN',
+  }, token);
+  assert.equal(portalDispatch.status, 200, await portalDispatch.clone().text());
+
+  const recipientNotifications = await call('/api/notifications', undefined, reviewerSessionToken, 'GET');
+  const recipientKinds = (await recipientNotifications.json() as {
+    notifications: { kind: string; documentId: string }[];
+  }).notifications
+    .filter((notification) => notification.documentId === recipientDocument.id)
+    .map((notification) => notification.kind);
+  assert.deepEqual(recipientKinds, ['access_granted']);
+
+  const approverNotifications = await call('/api/notifications', undefined, approverToken, 'GET');
+  const approverKinds = (await approverNotifications.json() as {
+    notifications: { kind: string; documentId: string }[];
+  }).notifications
+    .filter((notification) => notification.documentId === recipientDocument.id)
+    .map((notification) => notification.kind);
+  assert.deepEqual(approverKinds, ['approval_requested']);
   sqlite.close();
 });

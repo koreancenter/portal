@@ -56,3 +56,9 @@ Apply `0011_document_review_and_access.sql` before deploying document review
 collaboration. It adds review threads, in-app notifications, and explicit
 per-document member access. Restricted documents are visible only to their
 author, administrators, approvers, recipients, and explicitly granted members.
+
+Apply `0012_announcements.sql` before deploying announcements. It adds rich-text
+announcements, organization/group audience targeting, scheduling, pinning, and
+per-user read state. Only official document authors and the root super
+administrator can post announcements; only the author and root administrator can
+edit or delete one.

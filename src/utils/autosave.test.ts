@@ -22,6 +22,7 @@ function makeSnapshot(overrides: Partial<ComposerDraftSnapshot> = {}): ComposerD
     recipientOrg: 'KCN Jakarta',
     recipientName: 'Budi Santoso',
     recipientEmail: 'budi@koreancenter.net',
+    recipientMemberIds: [],
     ccLine: '',
     tags: ['Notice'],
     bodyHtml: '<p>Hello world</p>',
@@ -42,10 +43,12 @@ test('computeDraftFingerprint detects edits across title, body, tags, and design
   const same = makeSnapshot();
   const changedTitle = makeSnapshot({ title: 'Edited Title' });
   const changedTag = makeSnapshot({ tags: ['Notice', 'Urgent'] });
+  const changedRecipients = makeSnapshot({ recipientMemberIds: ['mem-jkt-001'] });
 
   assert.equal(computeDraftFingerprint(base), computeDraftFingerprint(same));
   assert.notEqual(computeDraftFingerprint(base), computeDraftFingerprint(changedTitle));
   assert.notEqual(computeDraftFingerprint(base), computeDraftFingerprint(changedTag));
+  assert.notEqual(computeDraftFingerprint(base), computeDraftFingerprint(changedRecipients));
 });
 
 test('shouldPromptDraftRestore prompts only when draft differs and is newer than server version', () => {

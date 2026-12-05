@@ -162,6 +162,9 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   const [recipientEmail, setRecipientEmail] = useState(
     editingDocument?.recipientEmail || 'budi.santoso@koreancenter.net'
   );
+  const [recipientMemberIds, setRecipientMemberIds] = useState<string[]>(
+    editingDocument?.recipientMemberIds ?? []
+  );
   const [ccLine, setCcLine] = useState(editingDocument?.ccLine || '');
   const [tags, setTags] = useState<string[]>(() =>
     normalizeTags(editingDocument?.tags ?? initialTemplate?.tags ?? [])
@@ -344,6 +347,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       recipientOrg,
       recipientName,
       recipientEmail,
+      recipientMemberIds,
       ccLine,
       tags,
       bodyHtml: translations[defaultLang]?.bodyHtml ?? '',
@@ -364,6 +368,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       recipientOrg,
       recipientName,
       recipientEmail,
+      recipientMemberIds,
       ccLine,
       tags,
       bodyHtml,
@@ -438,6 +443,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     setRecipientOrg(recoverableDraft.recipientOrg ?? '');
     setRecipientName(recoverableDraft.recipientName ?? '');
     setRecipientEmail(recoverableDraft.recipientEmail ?? '');
+    setRecipientMemberIds(recoverableDraft.recipientMemberIds ?? []);
     setCcLine(recoverableDraft.ccLine ?? '');
     setTags(normalizeTags(recoverableDraft.tags));
     setDesign({ ...DEFAULT_DOCUMENT_DESIGN, ...(recoverableDraft.design || {}) });
@@ -581,6 +587,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         recipientName: recipientName.trim(),
         recipientOrg: recipientOrg.trim(),
         recipientEmail: recipientEmail.trim(),
+        recipientMemberIds,
         ccLine: ccLine.trim(),
         tags,
         bodyHtml: translations[defaultLang]!.bodyHtml,
@@ -1152,9 +1159,18 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               onChangeTitle={setTitle}
               onChangeSenderOrg={setSenderOrg}
               onChangeSenderName={setSenderName}
-              onChangeRecipientOrg={setRecipientOrg}
-              onChangeRecipientName={setRecipientName}
-              onChangeRecipientEmail={setRecipientEmail}
+              onChangeRecipientOrg={(value) => {
+                setRecipientOrg(value);
+                setRecipientMemberIds([]);
+              }}
+              onChangeRecipientName={(value) => {
+                setRecipientName(value);
+                setRecipientMemberIds([]);
+              }}
+              onChangeRecipientEmail={(value) => {
+                setRecipientEmail(value);
+                setRecipientMemberIds([]);
+              }}
               onChangeCcLine={setCcLine}
               onChangeBodyHtml={setBodyHtml}
               onToggleDictation={handleToggleDictation}
@@ -1329,6 +1345,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           onSelectRecipient={(sel) => {
             setRecipientOrg(sel.recipientOrg);
             setRecipientName(sel.recipientName);
+            setRecipientMemberIds(sel.recipientMemberIds);
             if (sel.recipientEmail) {
               setRecipientEmail(sel.recipientEmail);
             }

@@ -11,6 +11,10 @@ import {
   SEED_TEMPLATES,
 } from '../../src/data/seedData';
 import type {
+  Announcement,
+  AnnouncementInput,
+  AnnouncementPriority,
+  AnnouncementStatus,
   ApprovalStep,
   AttachmentRef,
   AuthUser,
@@ -416,6 +420,128 @@ function rowToAudit(r: Record<string, unknown>): PrivacyAuditEntry {
   };
 }
 
+function rowToAnnouncement(
+  r: Record<string, unknown>,
+  user: AuthUser
+): Announcement {
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    bodyHtml: String(r.body_html),
+    authorId: String(r.author_id),
+    authorLoginId: String(r.author_login_id),
+    authorName: String(r.author_name),
+    audienceScope: r.audience_scope === 'groups' ? 'groups' : 'organization',
+    groupCodes: safeParseJson<string[]>(r.group_codes_json, []),
+    priority: (
+      r.priority === 'important' || r.priority === 'urgent' ? r.priority : 'normal'
+    ) as AnnouncementPriority,
+    status: (
+      r.status === 'published' || r.status === 'archived' ? r.status : 'draft'
+    ) as AnnouncementStatus,
+    pinned: Boolean(r.pinned),
+    publishAt: r.publish_at ? String(r.publish_at) : undefined,
+    expiresAt: r.expires_at ? String(r.expires_at) : undefined,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+    publishedAt: r.published_at ? String(r.published_at) : undefined,
+    readAt: r.read_at ? String(r.read_at) : undefined,
+    canManage: user.id === 'admin-root' || String(r.author_id) === user.id,
+  };
+}
+
+function isAnnouncementPublishedForUser(announcement: Announcement, user: AuthUser): boolean {
+  if (announcement.status !== 'published') return false;
+  const now = Date.now();
+  if (announcement.publishAt && Date.parse(announcement.publishAt) > now) return false;
+  if (announcement.expiresAt && Date.parse(announcement.expiresAt) <= now) return false;
+  return (
+    announcement.audienceScope === 'organization' ||
+    announcement.groupCodes.includes(user.branchCode)
+  );
+}
+
+async function loadAnnouncements(db: D1Database, user: AuthUser): Promise<Announcement[]> {
+  const rows = await db.prepare(
+    `SELECT a.*, r.read_at
+       FROM announcements a
+       LEFT JOIN announcement_reads r
+         ON r.announcement_id = a.id AND r.member_id = ?
+       ORDER BY a.pinned DESC, COALESCE(a.published_at, a.created_at) DESC, a.updated_at DESC`
+  ).bind(user.id).all<Record<string, unknown>>();
+  return rows.results
+    .map((row) => rowToAnnouncement(row, user))
+    .filter((announcement) =>
+      announcement.canManage || isAnnouncementPublishedForUser(announcement, user)
+    );
+}
+
+async function validateAnnouncementInput(
+  db: D1Database,
+  body: Record<string, unknown>
+): Promise<{ input?: AnnouncementInput; error?: string }> {
+  const title = String(body.title ?? '').trim();
+  const bodyHtml = String(body.bodyHtml ?? '');
+  if (!title || title.length > 160) {
+    return { error: 'Announcement title must contain between 1 and 160 characters.' };
+  }
+  if (!bodyHtml.trim() || bodyHtml.length > 250_000) {
+    return { error: 'Announcement content is required and must be at most 250 KB.' };
+  }
+
+  const audienceScope = body.audienceScope === 'groups' ? 'groups' : 'organization';
+  const availableGroups = await loadMemberGroups(db);
+  const allowedGroupCodes = new Set(availableGroups.map((group) => group.code));
+  const groupCodes = Array.from(
+    new Set(
+      Array.isArray(body.groupCodes)
+        ? body.groupCodes
+            .map((code) => String(code).trim().toUpperCase())
+            .filter((code) => allowedGroupCodes.has(code))
+        : []
+    )
+  );
+  if (audienceScope === 'groups' && groupCodes.length === 0) {
+    return { error: 'Select at least one valid member group for a group announcement.' };
+  }
+
+  const priority: AnnouncementPriority =
+    body.priority === 'important' || body.priority === 'urgent'
+      ? body.priority
+      : 'normal';
+  const status: AnnouncementStatus =
+    body.status === 'published' || body.status === 'archived'
+      ? body.status
+      : 'draft';
+  const parseOptionalDate = (value: unknown): string | undefined => {
+    if (typeof value !== 'string' || !value.trim()) return undefined;
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp)) return undefined;
+    return new Date(timestamp).toISOString();
+  };
+  const publishAt = parseOptionalDate(body.publishAt);
+  const expiresAt = parseOptionalDate(body.expiresAt);
+  if (body.publishAt && !publishAt) return { error: 'Publish date is invalid.' };
+  if (body.expiresAt && !expiresAt) return { error: 'Expiration date is invalid.' };
+  if (publishAt && expiresAt && Date.parse(expiresAt) <= Date.parse(publishAt)) {
+    return { error: 'Expiration date must be later than the publish date.' };
+  }
+
+  return {
+    input: {
+      title,
+      bodyHtml,
+      audienceScope,
+      groupCodes: audienceScope === 'groups' ? groupCodes : [],
+      priority,
+      status,
+      pinned: status === 'published' && Boolean(body.pinned),
+      publishAt,
+      expiresAt,
+    },
+  };
+}
+
 function canAccessDocument(doc: OfficialDocument, user: AuthUser): boolean {
   if (user.role === 'admin') return true;
   if (doc.createdBy === user.loginId) return true;
@@ -433,6 +559,30 @@ function canWriteDocuments(user: AuthUser): boolean {
 function canMutateDocument(doc: OfficialDocument, user: AuthUser): boolean {
   if (!canWriteDocuments(user)) return false;
   return user.role === 'admin' || doc.createdBy === user.loginId;
+}
+
+async function sanitizeRecipientMemberIds(
+  db: D1Database,
+  rawIds: unknown
+): Promise<string[]> {
+  if (!Array.isArray(rawIds) || rawIds.length === 0) return [];
+  const requestedIds = Array.from(
+    new Set(
+      rawIds
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 500);
+  if (requestedIds.length === 0) return [];
+
+  const placeholders = requestedIds.map(() => '?').join(', ');
+  const rows = await db
+    .prepare(`SELECT id FROM members WHERE status = 'active' AND id IN (${placeholders})`)
+    .bind(...requestedIds)
+    .all<{ id: string }>();
+  const activeIds = new Set(rows.results.map((row) => row.id));
+  return requestedIds.filter((id) => activeIds.has(id));
 }
 
 async function loadMemberGroups(db: D1Database): Promise<MemberGroup[]> {
@@ -1298,11 +1448,20 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     ) {
       return json({ error: 'Authentication required.' }, 401);
     }
-    if (user.mustChangePassword && path !== '/api/auth/change-password') {
+    if (
+      user.mustChangePassword &&
+      path !== '/api/auth/change-password' &&
+      path !== '/api/auth/session'
+    ) {
       return json({ error: 'You must change your temporary password before continuing.' }, 403);
     }
   }
   const isAdmin = user.role === 'admin';
+
+  if (path === '/api/auth/session' && method === 'GET') {
+    const { sessionVersion: _sessionVersion, ...authUser } = user;
+    return json({ user: authUser });
+  }
 
   // Change own password (Authenticated — verifies current password)
   if (path === '/api/auth/change-password' && method === 'POST') {
@@ -1418,7 +1577,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
   // Role-scoped D1 bootstrap snapshot (camelCase mapped)
   if (path === '/api/bootstrap' && method === 'GET') {
     await ensureDefaultTemplatesSeeded(db);
-    const [groups, membersRes, docs, tplRes, designLibrary, auditLogs, notifications] = await Promise.all([
+    const [groups, membersRes, docs, tplRes, designLibrary, auditLogs, notifications, announcements] = await Promise.all([
       loadMemberGroups(db),
       db.prepare('SELECT * FROM members ORDER BY created_at DESC').all(),
       loadAllDocumentsScoped(db, user),
@@ -1426,6 +1585,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       loadDesignLibrary(db),
       loadScopedAuditLogs(db, user),
       loadUserNotifications(db, user.id),
+      loadAnnouncements(db, user),
     ]);
     const isMemberManager = isAdmin || user.role === 'author';
     const members = membersRes.results.map(rowToMember).map((m) =>
@@ -1441,6 +1601,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       designLibrary,
       auditLogs,
       notifications,
+      announcements,
     });
   }
 
@@ -1456,6 +1617,137 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       .run();
     if (!result.meta?.changes) return json({ error: 'Notification not found or already read.' }, 404);
     return json({ ok: true });
+  }
+
+  if (path === '/api/announcements' && method === 'GET') {
+    return json({ announcements: await loadAnnouncements(db, user) });
+  }
+
+  if (path === '/api/announcements' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const existingId = typeof body.id === 'string' ? body.id.trim() : '';
+    const existingRow = existingId
+      ? await db.prepare('SELECT * FROM announcements WHERE id = ?').bind(existingId).first<Record<string, unknown>>()
+      : null;
+    if (existingId && !existingRow) {
+      return json({ error: 'Announcement not found.' }, 404);
+    }
+    if (existingRow && existingRow.author_id !== user.id && user.id !== 'admin-root') {
+      return json({ error: 'Only the announcement author or super administrator may manage this announcement.' }, 403);
+    }
+    if (!existingRow && user.role !== 'author' && user.id !== 'admin-root') {
+      return json({ error: 'Announcement author or super administrator privileges required.' }, 403);
+    }
+    const validated = await validateAnnouncementInput(db, body);
+    if (!validated.input) return json({ error: validated.error }, 400);
+    const input = validated.input;
+    const now = new Date().toISOString();
+    const id = existingId || `ann-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(5)))}`;
+    const authorId = existingRow ? String(existingRow.author_id) : user.id;
+    const authorLoginId = existingRow ? String(existingRow.author_login_id) : user.loginId;
+    const authorName = existingRow ? String(existingRow.author_name) : user.fullName;
+    const createdAt = existingRow ? String(existingRow.created_at) : now;
+    const publishedAt =
+      input.status === 'published'
+        ? existingRow?.status === 'published' && existingRow.published_at
+          ? String(existingRow.published_at)
+          : now
+        : existingRow?.published_at ? String(existingRow.published_at) : null;
+
+    if (existingRow) {
+      await db.prepare(
+        `UPDATE announcements
+           SET title = ?, body_html = ?, audience_scope = ?, group_codes_json = ?,
+               priority = ?, status = ?, pinned = ?,
+               publish_at = ?, expires_at = ?, updated_at = ?, published_at = ?
+         WHERE id = ?`
+      ).bind(
+        input.title,
+        input.bodyHtml,
+        input.audienceScope,
+        JSON.stringify(input.groupCodes),
+        input.priority,
+        input.status,
+        input.pinned ? 1 : 0,
+        input.publishAt ?? null,
+        input.expiresAt ?? null,
+        now,
+        publishedAt,
+        id
+      ).run();
+    } else {
+      await db.prepare(
+        `INSERT INTO announcements (
+           id, title, body_html, author_id, author_login_id, author_name,
+           audience_scope, group_codes_json, priority, status,
+           pinned, publish_at, expires_at, created_at, updated_at, published_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        id,
+        input.title,
+        input.bodyHtml,
+        authorId,
+        authorLoginId,
+        authorName,
+        input.audienceScope,
+        JSON.stringify(input.groupCodes),
+        input.priority,
+        input.status,
+        input.pinned ? 1 : 0,
+        input.publishAt ?? null,
+        input.expiresAt ?? null,
+        createdAt,
+        now,
+        publishedAt
+      ).run();
+    }
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: existingRow ? 'announcement_updated' : 'announcement_created',
+      targetId: id,
+      detail: `${existingRow ? 'Updated' : 'Created'} announcement "${input.title}" (${input.status})`,
+      jurisdiction: 'GLOBAL',
+    });
+    const announcements = await loadAnnouncements(db, user);
+    return json(
+      { announcement: announcements.find((announcement) => announcement.id === id), announcements },
+      existingRow ? 200 : 201
+    );
+  }
+
+  const announcementReadMatch = /^\/api\/announcements\/([A-Za-z0-9_-]+)\/read$/.exec(path);
+  if (announcementReadMatch && method === 'POST') {
+    const announcements = await loadAnnouncements(db, user);
+    const announcement = announcements.find((item) => item.id === announcementReadMatch[1]);
+    if (!announcement || announcement.status !== 'published') {
+      return json({ error: 'Announcement not found.' }, 404);
+    }
+    const readAt = new Date().toISOString();
+    await db.prepare(
+      `INSERT INTO announcement_reads (announcement_id, member_id, read_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(announcement_id, member_id) DO UPDATE SET read_at = excluded.read_at`
+    ).bind(announcement.id, user.id, readAt).run();
+    return json({ announcement: { ...announcement, readAt } });
+  }
+
+  const announcementDeleteMatch = /^\/api\/announcements\/([A-Za-z0-9_-]+)$/.exec(path);
+  if (announcementDeleteMatch && method === 'DELETE') {
+    const id = announcementDeleteMatch[1];
+    const announcement = await db.prepare('SELECT * FROM announcements WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    if (!announcement) return json({ error: 'Announcement not found.' }, 404);
+    if (announcement.author_id !== user.id && user.id !== 'admin-root') {
+      return json({ error: 'Only the announcement author or super administrator may delete this announcement.' }, 403);
+    }
+    await db.prepare('DELETE FROM announcements WHERE id = ?').bind(id).run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'announcement_deleted',
+      targetId: id,
+      detail: `Deleted announcement "${String(announcement.title)}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    return json({ announcements: await loadAnnouncements(db, user) });
   }
 
   const canManageMembers = isAdmin || user.role === 'author';
@@ -2150,8 +2442,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         recipientName: String(b.recipientName || '').trim(),
         recipientOrg: String(b.recipientOrg || '').trim(),
         recipientEmail: String(b.recipientEmail || '').trim(),
-        recipientMemberIds: Array.isArray(b.recipientMemberIds)
-          ? (b.recipientMemberIds as string[])
+        recipientMemberIds: b.recipientMemberIds !== undefined
+          ? await sanitizeRecipientMemberIds(db, b.recipientMemberIds)
           : prev.recipientMemberIds,
         ccLine: String(b.ccLine || '').trim(),
         bodyHtml: defaultContent.bodyHtml,
@@ -2262,7 +2554,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       recipientName: String(b.recipientName || '').trim(),
       recipientOrg: String(b.recipientOrg || '').trim(),
       recipientEmail: String(b.recipientEmail || '').trim(),
-      recipientMemberIds: Array.isArray(b.recipientMemberIds) ? (b.recipientMemberIds as string[]) : [],
+      recipientMemberIds: await sanitizeRecipientMemberIds(db, b.recipientMemberIds),
       ccLine: String(b.ccLine || '').trim(),
       bodyHtml: defaultContent.bodyHtml,
       securityLevel: (b.securityLevel || 'internal') as SecurityLevel,
@@ -2730,6 +3022,17 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         detail: `Dispatched ${doc.docNumber} via ${channel}${deliveryMode ? ` (${deliveryMode})` : ''} to ${target}${officialPdfSha256 ? ` [sha256:${officialPdfSha256.slice(0, 12)}]` : ''}`,
         jurisdiction: 'GLOBAL',
       });
+      if (channel === 'portal') {
+        for (const recipientId of doc.recipientMemberIds) {
+          await insertNotification(
+            db,
+            recipientId,
+            doc.id,
+            'access_granted',
+            `Document delivered to portal inbox: ${doc.docNumber}`
+          );
+        }
+      }
       return json({
         document: doc,
         dispatch: record,

@@ -52,9 +52,11 @@ import {
   THEME_COLORS,
   TRANSLATIONS,
 } from './i18n/translations';
-import { apiClient, setAuthToken } from './lib/apiClient';
+import { apiClient, hasAuthToken, setAuthToken } from './lib/apiClient';
 import { localDb } from './lib/localDb';
 import type {
+  Announcement,
+  AnnouncementInput,
   AuthUser,
   DesignAssetCategory,
   DesignLibrary,
@@ -119,6 +121,7 @@ export default function App() {
   }));
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditEntry[]>([]);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [editingDoc, setEditingDoc] = useState<OfficialDocument | null>(null);
@@ -156,6 +159,29 @@ export default function App() {
     });
   }, []);
 
+  const handleSaveAnnouncement = useCallback(
+    async (input: AnnouncementInput & { id?: string }) => {
+      const result = await apiClient.saveAnnouncement(input);
+      setAnnouncements(result.announcements);
+      return result.announcement;
+    },
+    []
+  );
+
+  const handleDeleteAnnouncement = useCallback(async (announcementId: string) => {
+    const result = await apiClient.deleteAnnouncement(announcementId);
+    setAnnouncements(result.announcements);
+  }, []);
+
+  const handleMarkAnnouncementRead = useCallback(async (announcementId: string) => {
+    const result = await apiClient.markAnnouncementRead(announcementId);
+    setAnnouncements((current) =>
+      current.map((announcement) =>
+        announcement.id === announcementId ? result.announcement : announcement
+      )
+    );
+  }, []);
+
   const persistPrefs = useCallback(
     (next: Partial<{ theme: ThemeId; locale: Locale; maskPii: boolean; lastSyncedAt?: string }>) => {
       const merged = {
@@ -176,6 +202,7 @@ export default function App() {
     localDb.setUserScope(null);
     setUser(null);
     setNotifications([]);
+    setAnnouncements([]);
     setShowChangePasswordModal(false);
     setActiveTab('overview');
     void clearUserData.catch((error) => {
@@ -195,8 +222,21 @@ export default function App() {
 
   // Check server initialization status
   useEffect(() => {
-    apiClient
-      .getAuthStatus()
+    const restoreSession = hasAuthToken()
+      ? apiClient.getCurrentSession().then((res) => {
+          localDb.setUserScope(res.user.id);
+          setShowChangePasswordModal(Boolean(res.user.mustChangePassword));
+          setUser(res.user);
+        }).catch((error) => {
+          if (error?.status === 401 || error?.status === 403) {
+            setAuthToken(null);
+          } else {
+            console.error('Failed to restore the authentication session.', error);
+          }
+        })
+      : Promise.resolve();
+
+    const loadStatus = apiClient.getAuthStatus()
       .then((res) => {
         setInitialized(Boolean(res.initialized));
         if (typeof res.adminLoginId === 'string' && res.adminLoginId.trim()) {
@@ -206,8 +246,11 @@ export default function App() {
       .catch(() => {
         // Offline graceful fallback
         setInitialized(true);
-      })
-      .finally(() => setAuthStatusLoading(false));
+      });
+
+    void Promise.allSettled([restoreSession, loadStatus]).then(() => {
+      setAuthStatusLoading(false);
+    });
   }, []);
 
   // Local-First Hydration + Server Sync
@@ -251,6 +294,7 @@ export default function App() {
       }
       setAuditLogs(data.auditLogs);
       setNotifications(data.notifications ?? []);
+      setAnnouncements(data.announcements ?? []);
       if (!selectedDocId && data.documents[0]) {
         setSelectedDocId(data.documents[0].id);
       }
@@ -708,6 +752,11 @@ export default function App() {
                 auditLogs={auditLogs}
                 notifications={notifications}
                 onMarkNotificationRead={handleMarkNotificationRead}
+                onSaveAnnouncement={handleSaveAnnouncement}
+                onDeleteAnnouncement={handleDeleteAnnouncement}
+                onMarkAnnouncementRead={handleMarkAnnouncementRead}
+                announcements={announcements}
+                groups={groups}
                 onOpenDocument={(docId) => {
                   setSelectedDocId(docId);
                   setActiveTab('documents');

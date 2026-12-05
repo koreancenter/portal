@@ -37,7 +37,8 @@ test('autosave detects edits to non-default language content', () => {
     docNumber: 'KCN-1', branchCode: 'HQ', category: '', securityLevel: 'internal',
     title: '제목', bodyHtml: '<p>원본</p>', defaultLang: 'ko',
     translations: { ko: { title: '제목', bodyHtml: '<p>원본</p>' }, en: { title: 'Title', bodyHtml: '<p>Body</p>' } },
-    senderOrg: '', senderName: '', recipientOrg: '', recipientName: '', recipientEmail: '', ccLine: '',
+    senderOrg: '', senderName: '', recipientOrg: '', recipientName: '', recipientEmail: '',
+    recipientMemberIds: [], ccLine: '',
     tags: [], design: DEFAULT_DOCUMENT_DESIGN, selectedApproverIds: [],
   };
   const edited = structuredClone(snapshot);
