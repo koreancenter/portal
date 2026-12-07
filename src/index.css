@@ -229,6 +229,62 @@ html[data-theme="winter"] {
   margin-bottom: 0.75rem;
 }
 
+@counter-style kcn-hangul-dot {
+  system: alphabetic;
+  symbols: 가 나 다 라 마 바 사 아 자 차 카 타 파 하;
+  suffix: ". ";
+}
+
+@counter-style kcn-decimal-paren {
+  system: extends decimal;
+  suffix: ") ";
+}
+
+@counter-style kcn-hangul-paren {
+  system: extends kcn-hangul-dot;
+  suffix: ") ";
+}
+
+@counter-style kcn-parenthesized-decimal {
+  system: extends decimal;
+  prefix: "(";
+  suffix: ") ";
+}
+
+@counter-style kcn-parenthesized-hangul {
+  system: extends kcn-hangul-dot;
+  prefix: "(";
+  suffix: ") ";
+}
+
+@counter-style kcn-circled-hangul {
+  system: fixed;
+  symbols: ㉮ ㉯ ㉰ ㉱ ㉲ ㉳ ㉴ ㉵ ㉶ ㉷ ㉸ ㉹ ㉺ ㉻;
+  suffix: " ";
+}
+
+.kcn-korean-official ol {
+  padding-left: 1.5em;
+}
+
+.kcn-korean-official ol ol {
+  list-style-type: kcn-hangul-dot;
+  padding-left: 1em;
+  margin-bottom: 0;
+}
+
+.kcn-korean-official ol ol ol { list-style-type: kcn-decimal-paren; }
+.kcn-korean-official ol ol ol ol { list-style-type: kcn-hangul-paren; }
+.kcn-korean-official ol ol ol ol ol { list-style-type: kcn-parenthesized-decimal; }
+.kcn-korean-official ol ol ol ol ol ol { list-style-type: kcn-parenthesized-hangul; }
+.kcn-korean-official ol ol ol ol ol ol ol { list-style-type: circled-decimal; }
+.kcn-korean-official ol ol ol ol ol ol ol ol { list-style-type: kcn-circled-hangul; }
+.kcn-korean-official ol ol ol ol ol ol ol ol ol { list-style-type: decimal; }
+
+.kcn-korean-official ol li > p {
+  margin-bottom: 0;
+}
+
 .tiptap-editor-content blockquote,
 .doc-render-body blockquote {
   padding: 0.5rem 0.9rem;
@@ -255,6 +311,33 @@ html[data-theme="winter"] {
   border-color: var(--kcn-border-strong);
   padding: 0.45rem 0.65rem;
   vertical-align: top;
+}
+
+.tiptap-editor-content th,
+.tiptap-editor-content td {
+  position: relative;
+}
+
+.tiptap-editor-content .selectedCell::after {
+  position: absolute;
+  inset: 0;
+  background: rgba(59, 130, 246, 0.18);
+  content: '';
+  pointer-events: none;
+}
+
+.tiptap-editor-content .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: -2px;
+  width: 4px;
+  background: #3b82f6;
+  pointer-events: none;
+}
+
+.tiptap-editor-content.resize-cursor {
+  cursor: col-resize;
 }
 
 .doc-render-body th,
@@ -314,6 +397,12 @@ html[data-theme="winter"] {
   color: #404040;
 }
 
+.kcn-a4-page {
+  width: min(100%, 794px);
+  aspect-ratio: 210 / 297;
+  margin-inline: auto;
+}
+
 .doc-custom-section h1 {
   margin-top: 0;
   margin-bottom: 0.25rem;
@@ -360,5 +449,6 @@ html[data-theme="winter"] {
     color: #111827 !important;
     border: none !important;
     box-shadow: none !important;
+    aspect-ratio: auto;
   }
 }

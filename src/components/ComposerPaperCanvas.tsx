@@ -5,6 +5,7 @@ import type {
   ApprovalStep,
   DocumentDesign,
   DocumentStatus,
+  Locale,
   MemberGroup,
   SecurityLevel,
 } from '../types';
@@ -33,6 +34,7 @@ interface ComposerPaperCanvasProps {
   recipientEmail: string;
   ccLine: string;
   bodyHtml: string;
+  contentLanguage: Locale;
   design: DocumentDesign;
   approvalSteps: ApprovalStep[];
   documentStatus?: DocumentStatus;
@@ -72,6 +74,7 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
   recipientEmail,
   ccLine,
   bodyHtml,
+  contentLanguage,
   design,
   approvalSteps,
   documentStatus = 'draft',
@@ -306,9 +309,12 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
           <TiptapWordProcessor
             ref={editorRef}
             value={bodyHtml}
+            contentLanguage={contentLanguage}
             onChange={onChangeBodyHtml}
             placeholder={t.composer.editorPlaceholder}
             fontStyle={design.fontStyle}
+            colorLabels={t.composer}
+            tableLabels={t.composer.table}
             paperMode
             toolbarRight={
               <button

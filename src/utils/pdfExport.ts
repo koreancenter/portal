@@ -1,4 +1,5 @@
 import { sanitizePdfPathSegment } from './officialPdf';
+import { materializeKoreanListMarkers } from './koreanOfficialLists';
 
 export interface RenderedOfficialPdf {
   base64: string;
@@ -85,6 +86,7 @@ export async function renderOfficialDocToPdfBase64(
     useCORS: true,
     logging: false,
     imageTimeout: 10000,
+    onclone: (_document, clonedElement) => materializeKoreanListMarkers(clonedElement),
   });
 
   const pdf = new jsPDF({

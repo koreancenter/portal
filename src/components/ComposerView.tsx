@@ -1131,6 +1131,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           <ZoomablePaperStage zoomPercent={pageZoom}>
             <ComposerPaperCanvas
               key={activeLang}
+              contentLanguage={activeLang}
               t={t}
               groups={groups}
               docNumber={docNumber}
@@ -1312,6 +1313,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           <ZoomablePaperStage zoomPercent={pageZoom}>
             <OfficialDocPaper
               paper={t.paper}
+              contentLanguage={activeLang}
               docNumber={docNumber}
               title={title || t.paper.untitled}
               senderName={senderName}
@@ -1324,6 +1326,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               design={design}
               approvalSteps={previewApprovalSteps}
               documentStatus={editingDocument?.status ?? 'draft'}
+              fullPage
               verificationToken={
                 editingDocument
                   ? extractVerificationToken(editingDocument.dispatches, editingDocument.verificationToken)

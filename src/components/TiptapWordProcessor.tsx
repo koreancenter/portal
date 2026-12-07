@@ -1,7 +1,10 @@
 import React, { forwardRef, useEffect, useImperativeHandle } from 'react';
+import { Extension } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import Color from '@tiptap/extension-color';
 import TextAlign from '@tiptap/extension-text-align';
+import { TextStyle } from '@tiptap/extension-text-style';
 import { Table } from '@tiptap/extension-table';
 import TableRow from '@tiptap/extension-table-row';
 import TableCell from '@tiptap/extension-table-cell';
@@ -15,6 +18,8 @@ import {
   Bold,
   Heading1,
   Heading2,
+  IndentDecrease,
+  IndentIncrease,
   Italic,
   List,
   ListOrdered,
@@ -22,15 +27,46 @@ import {
   Quote,
   Redo2,
   Strikethrough,
-  Table as TableIcon,
-  Trash2,
   Underline as UnderlineIcon,
   Undo2,
 } from 'lucide-react';
 
-import type { DocumentFontStyle } from '../types';
+import type { DocumentFontStyle, Locale } from '../types';
 import { formatDictationInsertion } from '../utils/speechDictation';
 import { getOfficialDocFontClass } from './OfficialDocChrome';
+import { TextColorPicker, type TextColorLabels } from './TextColorPicker';
+import { TableControls, TableInsertButton, type TableLabels } from './TableControls';
+import { TabSpaces } from './TabSpaces';
+
+const INDENT_STEP_REM = 1.5;
+const MAX_INDENT_LEVEL = 8;
+
+const BlockIndent = Extension.create({
+  name: 'blockIndent',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['paragraph', 'heading', 'listItem', 'blockquote'],
+        attributes: {
+          indent: {
+            default: 0,
+            parseHTML: (element) => {
+              const marginLeft = Number.parseFloat(element.style.marginLeft);
+              if (!Number.isFinite(marginLeft)) return 0;
+              return Math.min(MAX_INDENT_LEVEL, Math.max(0, Math.round(marginLeft / INDENT_STEP_REM)));
+            },
+            renderHTML: (attributes) => {
+              const indent = Number(attributes.indent) || 0;
+              return indent > 0
+                ? { style: `margin-left: ${Math.min(MAX_INDENT_LEVEL, indent) * INDENT_STEP_REM}rem` }
+                : {};
+            },
+          },
+        },
+      },
+    ];
+  },
+});
 
 export interface TiptapWordProcessorHandle {
   insertText: (text: string) => void;
@@ -42,18 +78,26 @@ interface TiptapWordProcessorProps {
   placeholder: string;
   fontStyle: DocumentFontStyle;
   paperMode?: boolean;
+  contentLanguage?: Locale;
   toolbarRight?: React.ReactNode;
+  colorLabels: TextColorLabels;
+  tableLabels: TableLabels;
 }
 
 export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapWordProcessorProps>(
-  ({ value, onChange, placeholder, fontStyle, paperMode = false, toolbarRight }, ref) => {
+  ({ value, onChange, placeholder, fontStyle, paperMode = false, contentLanguage, toolbarRight, colorLabels, tableLabels }, ref) => {
     const fontClass = getOfficialDocFontClass(fontStyle);
+    const koreanClass = contentLanguage === 'ko' ? ' kcn-korean-official' : '';
 
     const editor = useEditor({
       extensions: [
         StarterKit.configure({
           heading: { levels: [1, 2, 3] },
         }),
+        TextStyle,
+        Color,
+        BlockIndent,
+        TabSpaces,
         TextAlign.configure({
           types: ['heading', 'paragraph'],
         }),
@@ -71,8 +115,8 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
       editorProps: {
         attributes: {
           class: paperMode
-            ? `tiptap-editor-content tiptap-paper-editor px-1 py-2 ${fontClass}`
-            : `tiptap-editor-content px-5 py-4 ${fontClass}`,
+            ? `tiptap-editor-content tiptap-paper-editor px-1 py-2 ${fontClass}${koreanClass}`
+            : `tiptap-editor-content px-5 py-4 ${fontClass}${koreanClass}`,
           'aria-label': 'Official document body editor',
         },
       },
@@ -88,13 +132,13 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
         editorProps: {
           attributes: {
             class: paperMode
-              ? `tiptap-editor-content tiptap-paper-editor px-1 py-2 ${fontClass}`
-              : `tiptap-editor-content px-5 py-4 ${fontClass}`,
+              ? `tiptap-editor-content tiptap-paper-editor px-1 py-2 ${fontClass}${koreanClass}`
+              : `tiptap-editor-content px-5 py-4 ${fontClass}${koreanClass}`,
             'aria-label': 'Official document body editor',
           },
         },
       });
-    }, [editor, fontClass, paperMode]);
+    }, [editor, fontClass, koreanClass, paperMode]);
 
     // Sync external template load into Tiptap without clobbering active cursor typing
     useEffect(() => {
@@ -139,6 +183,37 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
     const dividerClass = paperMode
       ? 'h-3.5 w-px bg-neutral-300 mx-0.5 shrink-0'
       : 'h-4 w-px bg-[var(--kcn-border)] mx-1 shrink-0';
+
+    const getIndentTarget = () => {
+      const { $from } = editor.state.selection;
+      let fallback: { type: string; indent: number } | null = null;
+      for (let depth = $from.depth; depth > 0; depth--) {
+        const node = $from.node(depth);
+        if (node.type.name === 'listItem') {
+          return { type: node.type.name, indent: Number(node.attrs.indent) || 0 };
+        }
+        if (
+          !fallback &&
+          (node.type.name === 'paragraph' || node.type.name === 'heading' || node.type.name === 'blockquote')
+        ) {
+          fallback = { type: node.type.name, indent: Number(node.attrs.indent) || 0 };
+        }
+      }
+      return fallback;
+    };
+
+    const changeIndent = (amount: number) => {
+      const target = getIndentTarget();
+      if (!target) return;
+      if (contentLanguage === 'ko' && target.type === 'listItem') {
+        const chain = editor.chain().focus();
+        if (amount > 0) chain.sinkListItem('listItem').run();
+        else chain.liftListItem('listItem').run();
+        return;
+      }
+      const indent = Math.min(MAX_INDENT_LEVEL, Math.max(0, target.indent + amount));
+      editor.chain().focus().updateAttributes(target.type, { indent }).run();
+    };
 
     return (
       <div
@@ -215,6 +290,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
           >
             <Strikethrough className="w-3.5 h-3.5" />
           </button>
+          <TextColorPicker editor={editor} labels={colorLabels} buttonClassName={btnClass(false)} />
 
           <span className={dividerClass} aria-hidden="true" />
 
@@ -253,6 +329,24 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
             className={btnClass(editor.isActive({ textAlign: 'justify' }))}
           >
             <AlignJustify className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Decrease indent"
+            aria-label="Decrease indent"
+            onClick={() => changeIndent(-1)}
+            className={btnClass(false)}
+          >
+            <IndentDecrease className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Increase indent"
+            aria-label="Increase indent"
+            onClick={() => changeIndent(1)}
+            className={btnClass(false)}
+          >
+            <IndentIncrease className="w-3.5 h-3.5" />
           </button>
 
           <span className={dividerClass} aria-hidden="true" />
@@ -296,53 +390,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
 
           <span className={dividerClass} aria-hidden="true" />
 
-          <button
-            type="button"
-            title="Insert table"
-            aria-label="Insert table"
-            onClick={() =>
-              editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
-            }
-            className={btnClass(editor.isActive('table'))}
-          >
-            <TableIcon className="w-3.5 h-3.5" />
-          </button>
-          {editor.isActive('table') && (
-            <>
-              <button
-                type="button"
-                onClick={() => editor.chain().focus().addRowAfter().run()}
-                className={
-                  paperMode
-                    ? 'px-1.5 py-0.5 text-[11px] font-medium rounded border border-neutral-300 text-neutral-700 hover:bg-neutral-200 cursor-pointer whitespace-nowrap'
-                    : 'px-2 py-1 text-[11px] font-medium rounded border border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer whitespace-nowrap'
-                }
-              >
-                +Row
-              </button>
-              <button
-                type="button"
-                onClick={() => editor.chain().focus().addColumnAfter().run()}
-                className={
-                  paperMode
-                    ? 'px-1.5 py-0.5 text-[11px] font-medium rounded border border-neutral-300 text-neutral-700 hover:bg-neutral-200 cursor-pointer whitespace-nowrap'
-                    : 'px-2 py-1 text-[11px] font-medium rounded border border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer whitespace-nowrap'
-                }
-              >
-                +Col
-              </button>
-              <button
-                type="button"
-                title="Delete table"
-                aria-label="Delete table"
-                onClick={() => editor.chain().focus().deleteTable().run()}
-                className={btnClass(false)}
-              >
-                <Trash2 className="w-3.5 h-3.5 text-red-600" />
-              </button>
-            </>
-          )}
-
+          <TableInsertButton editor={editor} label={tableLabels.insert} className={btnClass(false)} />
           <div className="ml-auto flex items-center gap-0.5 shrink-0">
             {toolbarRight}
             <button
@@ -365,6 +413,8 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
             </button>
           </div>
         </div>
+
+        <TableControls editor={editor} labels={tableLabels} paperMode={paperMode} />
 
         {/* Editor Area */}
         <div className="overflow-x-auto">

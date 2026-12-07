@@ -725,6 +725,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                       )}
                       <OfficialDocPaper
                         paper={t.paper}
+                        contentLanguage={selectedLanguage}
                         docNumber={previewVersion?.docNumber ?? activeDoc.docNumber}
                         title={previewContent?.title ?? activeDoc.title}
                         senderName={previewVersion?.senderName ?? activeDoc.senderName}
@@ -892,6 +893,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
           className="fixed left-[-10000px] top-0 w-[794px] bg-white pointer-events-none"
         >
           <OfficialDocPaper
+            contentLanguage={pdfCaptureDoc.defaultLang ?? 'ko'}
             docNumber={pdfCaptureDoc.docNumber}
             title={pdfCaptureDoc.title}
             senderName={pdfCaptureDoc.senderName}

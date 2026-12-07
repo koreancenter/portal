@@ -350,6 +350,8 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                   onChange={(bodyHtml) => setEditor((current) => current ? { ...current, bodyHtml } : current)}
                   placeholder={t.announcements.contentLabel}
                   fontStyle="sans"
+                  colorLabels={t.composer}
+                  tableLabels={t.composer.table}
                 />
               </div>
               <div
