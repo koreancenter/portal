@@ -73,6 +73,11 @@ export function sanitizeDocumentDesign(
     b.footerLogoPosition === 'center' || b.footerLogoPosition === 'right'
       ? b.footerLogoPosition
       : 'left';
+  const approvalBoxLabels = Array.isArray(b.approvalBoxLabels)
+    ? b.approvalBoxLabels
+        .slice(0, 8)
+        .map((label, index) => String(label).trim().slice(0, 24) || `${index + 1}`)
+    : fallback.approvalBoxLabels;
 
   return {
     ...fallback,
@@ -97,6 +102,7 @@ export function sanitizeDocumentDesign(
     showSeal: b.showSeal !== undefined ? Boolean(b.showSeal) : fallback.showSeal,
     showApprovalBox:
       b.showApprovalBox !== undefined ? b.showApprovalBox !== false : fallback.showApprovalBox !== false,
+    approvalBoxLabels: approvalBoxLabels?.slice(0, 8) ?? fallback.approvalBoxLabels,
     sealLabel: String(b.sealLabel ?? fallback.sealLabel).trim().slice(0, 60),
     watermarkText: String(b.watermarkText ?? fallback.watermarkText ?? '').trim().slice(0, 80),
     density:

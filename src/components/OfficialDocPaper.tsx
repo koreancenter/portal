@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { TRANSLATIONS, type TranslationDict } from '../i18n/translations';
-import type { ApprovalStep, DocumentDesign, DocumentStatus, SecurityLevel } from '../types';
+import type { ApprovalStep, DocumentDesign, DocumentStatus, Locale, SecurityLevel } from '../types';
 import { isOfficialSealUnlocked } from '../utils/approval';
 import { sanitizeDocumentHtml } from '../utils/sanitize';
 import {
@@ -26,11 +26,13 @@ interface OfficialDocPaperProps {
   issuedAt?: string;
   securityLevel: SecurityLevel;
   bodyHtml: string;
+  contentLanguage?: Locale;
   design: DocumentDesign;
   approvalSteps?: ApprovalStep[];
   disableCopy?: boolean;
   documentStatus?: DocumentStatus;
   verificationToken?: string;
+  fullPage?: boolean;
 }
 
 export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
@@ -45,11 +47,13 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
   issuedAt,
   securityLevel,
   bodyHtml,
+  contentLanguage = 'ko',
   design,
   approvalSteps = [],
   disableCopy = false,
   documentStatus,
   verificationToken,
+  fullPage = true,
 }) => {
   useOfficialDocFont(design.fontStyle);
 
@@ -68,7 +72,7 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
 
   return (
     <article
-      className={`kcn-printable-doc relative overflow-hidden rounded-md border border-[var(--kcn-paper-border)] bg-[var(--kcn-paper-bg)] text-[var(--kcn-paper-text)] ${fontClass} ${
+      className={`kcn-printable-doc ${fullPage ? 'kcn-a4-page' : ''} relative overflow-hidden rounded-md border border-[var(--kcn-paper-border)] bg-[var(--kcn-paper-bg)] text-[var(--kcn-paper-text)] ${fontClass} ${
         design.density === 'compact' ? 'p-4 sm:p-8 text-[13px]' : 'p-5 sm:p-11 text-[14px]'
       } ${disableCopy ? 'select-none' : ''}`}
     >
@@ -118,7 +122,7 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
 
         {/* Sanitized Tiptap Body */}
         <section
-          className="doc-render-body min-h-[220px] leading-relaxed text-neutral-900 overflow-x-auto"
+          className={`doc-render-body min-h-[220px] leading-relaxed text-neutral-900 overflow-x-auto${contentLanguage === 'ko' ? ' kcn-korean-official' : ''}`}
           dangerouslySetInnerHTML={{ __html: safeHtml }}
         />
 

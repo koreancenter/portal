@@ -7,6 +7,7 @@ export interface RecipientSelection {
   recipientOrg: string;
   recipientName: string;
   recipientEmail: string;
+  recipientMemberIds: string[];
 }
 
 interface RecipientDirectoryModalProps {
@@ -122,6 +123,7 @@ export const RecipientDirectoryModal: React.FC<RecipientDirectoryModalProps> = (
       recipientOrg: allLabel,
       recipientName: t.composer.allMembersTitle,
       recipientEmail: firstEmail,
+      recipientMemberIds: activeMembers.map((member) => member.id),
     });
     onClose();
   };
@@ -146,6 +148,7 @@ export const RecipientDirectoryModal: React.FC<RecipientDirectoryModalProps> = (
       recipientOrg: `${group.name} (${group.code})`,
       recipientName,
       recipientEmail: groupEmail,
+      recipientMemberIds: groupMembers.map((member) => member.id),
     });
     onClose();
   };
@@ -159,6 +162,7 @@ export const RecipientDirectoryModal: React.FC<RecipientDirectoryModalProps> = (
       recipientOrg: member.organization || member.branchName || member.branchCode,
       recipientName: member.title ? `${member.fullName} ${member.title}` : member.fullName,
       recipientEmail: isUsableEmail(member.email) ? member.email : '',
+      recipientMemberIds: [member.id],
     });
     onClose();
   };

@@ -5,7 +5,6 @@ import {
   Menu,
   Palette,
   PenTool,
-  Plus,
   Shield,
   Users,
 } from 'lucide-react';
@@ -53,9 +52,11 @@ import {
   THEME_COLORS,
   TRANSLATIONS,
 } from './i18n/translations';
-import { apiClient, setAuthToken } from './lib/apiClient';
+import { apiClient, hasAuthToken, setAuthToken } from './lib/apiClient';
 import { localDb } from './lib/localDb';
 import type {
+  Announcement,
+  AnnouncementInput,
   AuthUser,
   DesignAssetCategory,
   DesignLibrary,
@@ -70,6 +71,7 @@ import type {
   OfficialDocument,
   PrivacyAuditEntry,
   ThemeId,
+  UserNotification,
 } from './types';
 
 function extractShareTokenFromHash(): string | null {
@@ -118,6 +120,8 @@ export default function App() {
     defaultDesign: { ...DEFAULT_DESIGN_LIBRARY.defaultDesign },
   }));
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditEntry[]>([]);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [editingDoc, setEditingDoc] = useState<OfficialDocument | null>(null);
@@ -155,6 +159,29 @@ export default function App() {
     });
   }, []);
 
+  const handleSaveAnnouncement = useCallback(
+    async (input: AnnouncementInput & { id?: string }) => {
+      const result = await apiClient.saveAnnouncement(input);
+      setAnnouncements(result.announcements);
+      return result.announcement;
+    },
+    []
+  );
+
+  const handleDeleteAnnouncement = useCallback(async (announcementId: string) => {
+    const result = await apiClient.deleteAnnouncement(announcementId);
+    setAnnouncements(result.announcements);
+  }, []);
+
+  const handleMarkAnnouncementRead = useCallback(async (announcementId: string) => {
+    const result = await apiClient.markAnnouncementRead(announcementId);
+    setAnnouncements((current) =>
+      current.map((announcement) =>
+        announcement.id === announcementId ? result.announcement : announcement
+      )
+    );
+  }, []);
+
   const persistPrefs = useCallback(
     (next: Partial<{ theme: ThemeId; locale: Locale; maskPii: boolean; lastSyncedAt?: string }>) => {
       const merged = {
@@ -174,6 +201,8 @@ export default function App() {
     const clearUserData = localDb.clearActiveUserData();
     localDb.setUserScope(null);
     setUser(null);
+    setNotifications([]);
+    setAnnouncements([]);
     setShowChangePasswordModal(false);
     setActiveTab('overview');
     void clearUserData.catch((error) => {
@@ -193,8 +222,21 @@ export default function App() {
 
   // Check server initialization status
   useEffect(() => {
-    apiClient
-      .getAuthStatus()
+    const restoreSession = hasAuthToken()
+      ? apiClient.getCurrentSession().then((res) => {
+          localDb.setUserScope(res.user.id);
+          setShowChangePasswordModal(Boolean(res.user.mustChangePassword));
+          setUser(res.user);
+        }).catch((error) => {
+          if (error?.status === 401 || error?.status === 403) {
+            setAuthToken(null);
+          } else {
+            console.error('Failed to restore the authentication session.', error);
+          }
+        })
+      : Promise.resolve();
+
+    const loadStatus = apiClient.getAuthStatus()
       .then((res) => {
         setInitialized(Boolean(res.initialized));
         if (typeof res.adminLoginId === 'string' && res.adminLoginId.trim()) {
@@ -204,8 +246,11 @@ export default function App() {
       .catch(() => {
         // Offline graceful fallback
         setInitialized(true);
-      })
-      .finally(() => setAuthStatusLoading(false));
+      });
+
+    void Promise.allSettled([restoreSession, loadStatus]).then(() => {
+      setAuthStatusLoading(false);
+    });
   }, []);
 
   // Local-First Hydration + Server Sync
@@ -248,6 +293,8 @@ export default function App() {
         setDesignLibrary(data.designLibrary);
       }
       setAuditLogs(data.auditLogs);
+      setNotifications(data.notifications ?? []);
+      setAnnouncements(data.announcements ?? []);
       if (!selectedDocId && data.documents[0]) {
         setSelectedDocId(data.documents[0].id);
       }
@@ -282,6 +329,16 @@ export default function App() {
     if (user) {
       syncFromServer();
     }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      apiClient.listNotifications()
+        .then((result) => setNotifications(result.notifications))
+        .catch((error) => console.error('Failed to refresh document notifications.', error));
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, [user]);
 
   const handleChangeTheme = (nextTheme: ThemeId) => {
@@ -434,6 +491,23 @@ export default function App() {
     await localDb.saveDocuments(updated);
     syncFromServer();
   };
+
+  const handleRefreshNotifications = useCallback(async () => {
+    if (!user) return;
+    const result = await apiClient.listNotifications();
+    setNotifications(result.notifications);
+  }, [user]);
+
+  const handleMarkNotificationRead = useCallback(async (notificationId: string) => {
+    await apiClient.markNotificationRead(notificationId);
+    setNotifications((current) =>
+      current.map((notification) =>
+        notification.id === notificationId
+          ? { ...notification, readAt: new Date().toISOString() }
+          : notification
+      )
+    );
+  }, []);
 
   const handleDispatch = async (
     docId: string,
@@ -656,23 +730,6 @@ export default function App() {
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <PWAInstallButton label={t.common.installApp} compact />
-            {canCompose && activeTab === 'composer' && (
-              <button
-                type="button"
-                aria-label={t.common.newDocument}
-                title={t.common.newDocument}
-                onClick={() => {
-                  if (!window.confirm(t.composer.newDocumentConfirm)) return;
-                  setEditingDoc(null);
-                  setComposerTemplate(null);
-                  setComposerInitialDesign(null);
-                  setComposerInstance((current) => current + 1);
-                }}
-                className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
           </div>
         </header>
 
@@ -693,6 +750,13 @@ export default function App() {
                 documents={documents}
                 templates={templates}
                 auditLogs={auditLogs}
+                notifications={notifications}
+                onMarkNotificationRead={handleMarkNotificationRead}
+                onSaveAnnouncement={handleSaveAnnouncement}
+                onDeleteAnnouncement={handleDeleteAnnouncement}
+                onMarkAnnouncementRead={handleMarkAnnouncementRead}
+                announcements={announcements}
+                groups={groups}
                 onOpenDocument={(docId) => {
                   setSelectedDocId(docId);
                   setActiveTab('documents');
@@ -739,6 +803,7 @@ export default function App() {
                 locale={locale}
                 currentUser={user}
                 documents={documents}
+                members={members}
                 selectedDocId={selectedDocId}
                 onSelectDoc={setSelectedDocId}
                 onEditInComposer={(doc) => {
@@ -756,6 +821,14 @@ export default function App() {
                 }}
                 onRevertVersion={handleRevertVersion}
                 onBulkAction={handleBulkDocumentAction}
+                onDocumentUpdated={(updatedDocument) => {
+                  const updated = documents.map((document) =>
+                    document.id === updatedDocument.id ? updatedDocument : document
+                  );
+                  setDocuments(updated);
+                  void localDb.saveDocuments(updated);
+                }}
+                onRefreshNotifications={handleRefreshNotifications}
               />
             )}
 
@@ -792,11 +865,17 @@ export default function App() {
                 initialDesign={composerInitialDesign}
                 onSaveDocument={handleSaveDocument}
                 onSaveTemplate={handleSaveTemplate}
+                onCreateNewDocument={() => {
+                  if (!window.confirm(t.composer.newDocumentConfirm)) return;
+                  setEditingDoc(null);
+                  setComposerTemplate(null);
+                  setComposerInitialDesign(null);
+                  setComposerInstance((current) => current + 1);
+                }}
                 onOpenSavedDocument={(docId) => {
                   setSelectedDocId(docId);
                   setActiveTab('documents');
                 }}
-                onOpenDesignStudio={() => setActiveTab('design')}
               />
             )}
 

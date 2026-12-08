@@ -11,6 +11,10 @@ import {
   SEED_TEMPLATES,
 } from '../../src/data/seedData';
 import type {
+  Announcement,
+  AnnouncementInput,
+  AnnouncementPriority,
+  AnnouncementStatus,
   ApprovalStep,
   AttachmentRef,
   AuthUser,
@@ -24,6 +28,7 @@ import type {
   DocumentStatus,
   DocumentTemplate,
   DocumentVersion,
+  DocumentReviewItem,
   Jurisdiction,
   Member,
   MemberGroup,
@@ -32,6 +37,7 @@ import type {
   OfficialDocument,
   PrivacyAuditEntry,
   SecurityLevel,
+  UserNotification,
 } from '../../src/types';
 import {
   applyApprovalDecision,
@@ -289,6 +295,7 @@ const DEFAULT_DESIGN: DocumentDesign = {
   contactLine: 'portal.koreancenter.net · secretariat@koreancenter.net',
   showSeal: true,
   showApprovalBox: true,
+  approvalBoxLabels: ['담당', '팀장', '본부장', '대표'],
   sealLabel: '한국센터글로벌네트워크 직인',
   watermarkText: '',
   density: 'standard',
@@ -369,6 +376,8 @@ function rowToDocument(r: Record<string, unknown>, versions: DocumentVersion[] =
     status: (r.status || 'draft') as DocumentStatus,
     design: safeParseJson<DocumentDesign>(r.design_json, DEFAULT_DESIGN),
     approvalSteps: safeParseJson<ApprovalStep[]>(r.approval_steps_json, []),
+    accessMemberIds: safeParseJson<string[]>(r.access_member_ids_json, []),
+    accessMode: r.access_mode === 'restricted' ? 'restricted' : 'inherit',
     attachments: safeParseJson<AttachmentRef[]>(r.attachments_json, []),
     dispatches,
     tags: safeParseJson<string[]>(r.tags_json, []),
@@ -411,11 +420,135 @@ function rowToAudit(r: Record<string, unknown>): PrivacyAuditEntry {
   };
 }
 
+function rowToAnnouncement(
+  r: Record<string, unknown>,
+  user: AuthUser
+): Announcement {
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    bodyHtml: String(r.body_html),
+    authorId: String(r.author_id),
+    authorLoginId: String(r.author_login_id),
+    authorName: String(r.author_name),
+    audienceScope: r.audience_scope === 'groups' ? 'groups' : 'organization',
+    groupCodes: safeParseJson<string[]>(r.group_codes_json, []),
+    priority: (
+      r.priority === 'important' || r.priority === 'urgent' ? r.priority : 'normal'
+    ) as AnnouncementPriority,
+    status: (
+      r.status === 'published' || r.status === 'archived' ? r.status : 'draft'
+    ) as AnnouncementStatus,
+    pinned: Boolean(r.pinned),
+    publishAt: r.publish_at ? String(r.publish_at) : undefined,
+    expiresAt: r.expires_at ? String(r.expires_at) : undefined,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+    publishedAt: r.published_at ? String(r.published_at) : undefined,
+    readAt: r.read_at ? String(r.read_at) : undefined,
+    canManage: user.id === 'admin-root' || String(r.author_id) === user.id,
+  };
+}
+
+function isAnnouncementPublishedForUser(announcement: Announcement, user: AuthUser): boolean {
+  if (announcement.status !== 'published') return false;
+  const now = Date.now();
+  if (announcement.publishAt && Date.parse(announcement.publishAt) > now) return false;
+  if (announcement.expiresAt && Date.parse(announcement.expiresAt) <= now) return false;
+  return (
+    announcement.audienceScope === 'organization' ||
+    announcement.groupCodes.includes(user.branchCode)
+  );
+}
+
+async function loadAnnouncements(db: D1Database, user: AuthUser): Promise<Announcement[]> {
+  const rows = await db.prepare(
+    `SELECT a.*, r.read_at
+       FROM announcements a
+       LEFT JOIN announcement_reads r
+         ON r.announcement_id = a.id AND r.member_id = ?
+       ORDER BY a.pinned DESC, COALESCE(a.published_at, a.created_at) DESC, a.updated_at DESC`
+  ).bind(user.id).all<Record<string, unknown>>();
+  return rows.results
+    .map((row) => rowToAnnouncement(row, user))
+    .filter((announcement) =>
+      announcement.canManage || isAnnouncementPublishedForUser(announcement, user)
+    );
+}
+
+async function validateAnnouncementInput(
+  db: D1Database,
+  body: Record<string, unknown>
+): Promise<{ input?: AnnouncementInput; error?: string }> {
+  const title = String(body.title ?? '').trim();
+  const bodyHtml = String(body.bodyHtml ?? '');
+  if (!title || title.length > 160) {
+    return { error: 'Announcement title must contain between 1 and 160 characters.' };
+  }
+  if (!bodyHtml.trim() || bodyHtml.length > 250_000) {
+    return { error: 'Announcement content is required and must be at most 250 KB.' };
+  }
+
+  const audienceScope = body.audienceScope === 'groups' ? 'groups' : 'organization';
+  const availableGroups = await loadMemberGroups(db);
+  const allowedGroupCodes = new Set(availableGroups.map((group) => group.code));
+  const groupCodes = Array.from(
+    new Set(
+      Array.isArray(body.groupCodes)
+        ? body.groupCodes
+            .map((code) => String(code).trim().toUpperCase())
+            .filter((code) => allowedGroupCodes.has(code))
+        : []
+    )
+  );
+  if (audienceScope === 'groups' && groupCodes.length === 0) {
+    return { error: 'Select at least one valid member group for a group announcement.' };
+  }
+
+  const priority: AnnouncementPriority =
+    body.priority === 'important' || body.priority === 'urgent'
+      ? body.priority
+      : 'normal';
+  const status: AnnouncementStatus =
+    body.status === 'published' || body.status === 'archived'
+      ? body.status
+      : 'draft';
+  const parseOptionalDate = (value: unknown): string | undefined => {
+    if (typeof value !== 'string' || !value.trim()) return undefined;
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp)) return undefined;
+    return new Date(timestamp).toISOString();
+  };
+  const publishAt = parseOptionalDate(body.publishAt);
+  const expiresAt = parseOptionalDate(body.expiresAt);
+  if (body.publishAt && !publishAt) return { error: 'Publish date is invalid.' };
+  if (body.expiresAt && !expiresAt) return { error: 'Expiration date is invalid.' };
+  if (publishAt && expiresAt && Date.parse(expiresAt) <= Date.parse(publishAt)) {
+    return { error: 'Expiration date must be later than the publish date.' };
+  }
+
+  return {
+    input: {
+      title,
+      bodyHtml,
+      audienceScope,
+      groupCodes: audienceScope === 'groups' ? groupCodes : [],
+      priority,
+      status,
+      pinned: status === 'published' && Boolean(body.pinned),
+      publishAt,
+      expiresAt,
+    },
+  };
+}
+
 function canAccessDocument(doc: OfficialDocument, user: AuthUser): boolean {
   if (user.role === 'admin') return true;
   if (doc.createdBy === user.loginId) return true;
+  if (doc.accessMemberIds?.includes(user.id)) return true;
   if (doc.approvalSteps.some((s) => s.approverId === user.id)) return true;
   if (doc.recipientMemberIds?.includes(user.id)) return true;
+  if (doc.accessMode === 'restricted') return false;
   return doc.securityLevel === 'public' || doc.securityLevel === 'internal';
 }
 
@@ -426,6 +559,30 @@ function canWriteDocuments(user: AuthUser): boolean {
 function canMutateDocument(doc: OfficialDocument, user: AuthUser): boolean {
   if (!canWriteDocuments(user)) return false;
   return user.role === 'admin' || doc.createdBy === user.loginId;
+}
+
+async function sanitizeRecipientMemberIds(
+  db: D1Database,
+  rawIds: unknown
+): Promise<string[]> {
+  if (!Array.isArray(rawIds) || rawIds.length === 0) return [];
+  const requestedIds = Array.from(
+    new Set(
+      rawIds
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 500);
+  if (requestedIds.length === 0) return [];
+
+  const placeholders = requestedIds.map(() => '?').join(', ');
+  const rows = await db
+    .prepare(`SELECT id FROM members WHERE status = 'active' AND id IN (${placeholders})`)
+    .bind(...requestedIds)
+    .all<{ id: string }>();
+  const activeIds = new Set(rows.results.map((row) => row.id));
+  return requestedIds.filter((id) => activeIds.has(id));
 }
 
 async function loadMemberGroups(db: D1Database): Promise<MemberGroup[]> {
@@ -485,6 +642,89 @@ async function insertAudit(
     )
     .bind(id, entry.actorLoginId, entry.action, entry.targetId, entry.detail, entry.jurisdiction, timestamp)
     .run();
+}
+
+function rowToReviewItem(row: Record<string, unknown>): DocumentReviewItem {
+  return {
+    id: String(row.id),
+    documentId: String(row.document_id),
+    parentItemId: row.parent_item_id ? String(row.parent_item_id) : undefined,
+    kind: String(row.kind) as DocumentReviewItem['kind'],
+    body: String(row.body),
+    anchorText: String(row.anchor_text || '') || undefined,
+    assignedTo: row.assigned_to ? String(row.assigned_to) : undefined,
+    dueAt: row.due_at ? String(row.due_at) : undefined,
+    mentionedMemberIds: safeParseJson<string[]>(row.mentioned_member_ids_json, []),
+    status: String(row.status) as DocumentReviewItem['status'],
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToNotification(row: Record<string, unknown>): UserNotification {
+  return {
+    id: String(row.id),
+    recipientId: String(row.recipient_id),
+    documentId: String(row.document_id),
+    reviewItemId: row.review_item_id ? String(row.review_item_id) : undefined,
+    kind: String(row.kind) as UserNotification['kind'],
+    title: String(row.title),
+    createdAt: String(row.created_at),
+    readAt: row.read_at ? String(row.read_at) : undefined,
+  };
+}
+
+async function insertNotification(
+  db: D1Database,
+  recipientId: string,
+  documentId: string,
+  kind: UserNotification['kind'],
+  title: string,
+  reviewItemId?: string
+): Promise<void> {
+  const id = `ntf-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(4)))}`;
+  await db
+    .prepare(
+      'INSERT INTO user_notifications (id, recipient_id, document_id, review_item_id, kind, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    .bind(id, recipientId, documentId, reviewItemId ?? null, kind, title.slice(0, 180), new Date().toISOString())
+    .run();
+}
+
+async function notifyDocumentParticipants(
+  db: D1Database,
+  doc: OfficialDocument,
+  actorId: string,
+  kind: UserNotification['kind'],
+  title: string,
+  reviewItemId?: string,
+  extraRecipientIds: string[] = []
+): Promise<void> {
+  const recipientIds = new Set([
+    ...extraRecipientIds,
+    ...doc.approvalSteps.map((step) => step.approverId),
+    ...(doc.accessMemberIds ?? []),
+  ]);
+  if (doc.createdBy !== actorId) {
+    const author = await db
+      .prepare('SELECT id FROM members WHERE login_id = ? AND status = ?')
+      .bind(doc.createdBy, 'active')
+      .first<{ id: string }>();
+    if (author) recipientIds.add(author.id);
+  }
+  recipientIds.delete(actorId);
+  for (const recipientId of recipientIds) {
+    await insertNotification(db, recipientId, doc.id, kind, title, reviewItemId);
+  }
+}
+
+async function loadUserNotifications(db: D1Database, userId: string): Promise<UserNotification[]> {
+  const result = await db
+    .prepare('SELECT * FROM user_notifications WHERE recipient_id = ? ORDER BY created_at DESC LIMIT 50')
+    .bind(userId)
+    .all();
+  return result.results.map(rowToNotification);
 }
 
 async function ensurePasswordResetTable(db: D1Database): Promise<void> {
@@ -1208,11 +1448,20 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     ) {
       return json({ error: 'Authentication required.' }, 401);
     }
-    if (user.mustChangePassword && path !== '/api/auth/change-password') {
+    if (
+      user.mustChangePassword &&
+      path !== '/api/auth/change-password' &&
+      path !== '/api/auth/session'
+    ) {
       return json({ error: 'You must change your temporary password before continuing.' }, 403);
     }
   }
   const isAdmin = user.role === 'admin';
+
+  if (path === '/api/auth/session' && method === 'GET') {
+    const { sessionVersion: _sessionVersion, ...authUser } = user;
+    return json({ user: authUser });
+  }
 
   // Change own password (Authenticated — verifies current password)
   if (path === '/api/auth/change-password' && method === 'POST') {
@@ -1328,13 +1577,15 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
   // Role-scoped D1 bootstrap snapshot (camelCase mapped)
   if (path === '/api/bootstrap' && method === 'GET') {
     await ensureDefaultTemplatesSeeded(db);
-    const [groups, membersRes, docs, tplRes, designLibrary, auditLogs] = await Promise.all([
+    const [groups, membersRes, docs, tplRes, designLibrary, auditLogs, notifications, announcements] = await Promise.all([
       loadMemberGroups(db),
       db.prepare('SELECT * FROM members ORDER BY created_at DESC').all(),
       loadAllDocumentsScoped(db, user),
       db.prepare('SELECT * FROM document_templates ORDER BY created_at DESC').all(),
       loadDesignLibrary(db),
       loadScopedAuditLogs(db, user),
+      loadUserNotifications(db, user.id),
+      loadAnnouncements(db, user),
     ]);
     const isMemberManager = isAdmin || user.role === 'author';
     const members = membersRes.results.map(rowToMember).map((m) =>
@@ -1349,7 +1600,154 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       templates: tplRes.results.map(rowToTemplate),
       designLibrary,
       auditLogs,
+      notifications,
+      announcements,
     });
+  }
+
+  if (path === '/api/notifications' && method === 'GET') {
+    return json({ notifications: await loadUserNotifications(db, user.id) });
+  }
+
+  const notificationReadMatch = /^\/api\/notifications\/([A-Za-z0-9_-]+)\/read$/.exec(path);
+  if (notificationReadMatch && method === 'POST') {
+    const result = await db
+      .prepare('UPDATE user_notifications SET read_at = ? WHERE id = ? AND recipient_id = ? AND read_at IS NULL')
+      .bind(new Date().toISOString(), notificationReadMatch[1], user.id)
+      .run();
+    if (!result.meta?.changes) return json({ error: 'Notification not found or already read.' }, 404);
+    return json({ ok: true });
+  }
+
+  if (path === '/api/announcements' && method === 'GET') {
+    return json({ announcements: await loadAnnouncements(db, user) });
+  }
+
+  if (path === '/api/announcements' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const existingId = typeof body.id === 'string' ? body.id.trim() : '';
+    const existingRow = existingId
+      ? await db.prepare('SELECT * FROM announcements WHERE id = ?').bind(existingId).first<Record<string, unknown>>()
+      : null;
+    if (existingId && !existingRow) {
+      return json({ error: 'Announcement not found.' }, 404);
+    }
+    if (existingRow && existingRow.author_id !== user.id && user.id !== 'admin-root') {
+      return json({ error: 'Only the announcement author or super administrator may manage this announcement.' }, 403);
+    }
+    if (!existingRow && user.role !== 'author' && user.id !== 'admin-root') {
+      return json({ error: 'Announcement author or super administrator privileges required.' }, 403);
+    }
+    const validated = await validateAnnouncementInput(db, body);
+    if (!validated.input) return json({ error: validated.error }, 400);
+    const input = validated.input;
+    const now = new Date().toISOString();
+    const id = existingId || `ann-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(5)))}`;
+    const authorId = existingRow ? String(existingRow.author_id) : user.id;
+    const authorLoginId = existingRow ? String(existingRow.author_login_id) : user.loginId;
+    const authorName = existingRow ? String(existingRow.author_name) : user.fullName;
+    const createdAt = existingRow ? String(existingRow.created_at) : now;
+    const publishedAt =
+      input.status === 'published'
+        ? existingRow?.status === 'published' && existingRow.published_at
+          ? String(existingRow.published_at)
+          : now
+        : existingRow?.published_at ? String(existingRow.published_at) : null;
+
+    if (existingRow) {
+      await db.prepare(
+        `UPDATE announcements
+           SET title = ?, body_html = ?, audience_scope = ?, group_codes_json = ?,
+               priority = ?, status = ?, pinned = ?,
+               publish_at = ?, expires_at = ?, updated_at = ?, published_at = ?
+         WHERE id = ?`
+      ).bind(
+        input.title,
+        input.bodyHtml,
+        input.audienceScope,
+        JSON.stringify(input.groupCodes),
+        input.priority,
+        input.status,
+        input.pinned ? 1 : 0,
+        input.publishAt ?? null,
+        input.expiresAt ?? null,
+        now,
+        publishedAt,
+        id
+      ).run();
+    } else {
+      await db.prepare(
+        `INSERT INTO announcements (
+           id, title, body_html, author_id, author_login_id, author_name,
+           audience_scope, group_codes_json, priority, status,
+           pinned, publish_at, expires_at, created_at, updated_at, published_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        id,
+        input.title,
+        input.bodyHtml,
+        authorId,
+        authorLoginId,
+        authorName,
+        input.audienceScope,
+        JSON.stringify(input.groupCodes),
+        input.priority,
+        input.status,
+        input.pinned ? 1 : 0,
+        input.publishAt ?? null,
+        input.expiresAt ?? null,
+        createdAt,
+        now,
+        publishedAt
+      ).run();
+    }
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: existingRow ? 'announcement_updated' : 'announcement_created',
+      targetId: id,
+      detail: `${existingRow ? 'Updated' : 'Created'} announcement "${input.title}" (${input.status})`,
+      jurisdiction: 'GLOBAL',
+    });
+    const announcements = await loadAnnouncements(db, user);
+    return json(
+      { announcement: announcements.find((announcement) => announcement.id === id), announcements },
+      existingRow ? 200 : 201
+    );
+  }
+
+  const announcementReadMatch = /^\/api\/announcements\/([A-Za-z0-9_-]+)\/read$/.exec(path);
+  if (announcementReadMatch && method === 'POST') {
+    const announcements = await loadAnnouncements(db, user);
+    const announcement = announcements.find((item) => item.id === announcementReadMatch[1]);
+    if (!announcement || announcement.status !== 'published') {
+      return json({ error: 'Announcement not found.' }, 404);
+    }
+    const readAt = new Date().toISOString();
+    await db.prepare(
+      `INSERT INTO announcement_reads (announcement_id, member_id, read_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(announcement_id, member_id) DO UPDATE SET read_at = excluded.read_at`
+    ).bind(announcement.id, user.id, readAt).run();
+    return json({ announcement: { ...announcement, readAt } });
+  }
+
+  const announcementDeleteMatch = /^\/api\/announcements\/([A-Za-z0-9_-]+)$/.exec(path);
+  if (announcementDeleteMatch && method === 'DELETE') {
+    const id = announcementDeleteMatch[1];
+    const announcement = await db.prepare('SELECT * FROM announcements WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    if (!announcement) return json({ error: 'Announcement not found.' }, 404);
+    if (announcement.author_id !== user.id && user.id !== 'admin-root') {
+      return json({ error: 'Only the announcement author or super administrator may delete this announcement.' }, 403);
+    }
+    await db.prepare('DELETE FROM announcements WHERE id = ?').bind(id).run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'announcement_deleted',
+      targetId: id,
+      detail: `Deleted announcement "${String(announcement.title)}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    return json({ announcements: await loadAnnouncements(db, user) });
   }
 
   const canManageMembers = isAdmin || user.role === 'author';
@@ -1487,7 +1885,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           branch_code, branch_name, title, role, status, jurisdiction,
           consent_pipa, consent_uu_pdp, consent_cross_border,
           consent_recorded_at, retention_until, created_at, updated_at
-        ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         member.id,
@@ -1676,6 +2074,293 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ documents, affectedIds, auditLogs });
   }
 
+  const documentAccessMatch = /^\/api\/documents\/([^/]+)\/access$/.exec(path);
+  if (documentAccessMatch && method === 'POST') {
+    const docId = decodeURIComponent(documentAccessMatch[1]);
+    const doc = await loadDocumentWithVersions(db, docId);
+    if (!doc) return json({ error: 'Document not found.' }, 404);
+    if (!canMutateDocument(doc, user)) {
+      return json({ error: 'Only the document owner or an administrator can manage access.' }, 403);
+    }
+
+    const body = (await request.json().catch(() => ({}))) as { memberIds?: unknown; restrictAccess?: unknown };
+    if (!Array.isArray(body.memberIds) || body.memberIds.length > 100 || typeof body.restrictAccess !== 'boolean') {
+      return json({ error: 'Provide up to 100 member IDs.' }, 400);
+    }
+    const requestedIds = [...new Set(body.memberIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean))];
+    if (requestedIds.length !== body.memberIds.length) {
+      return json({ error: 'Member IDs must be unique non-empty strings.' }, 400);
+    }
+    const activeIds: string[] = [];
+    for (const memberId of requestedIds) {
+      const memberRow = await db
+        .prepare("SELECT * FROM members WHERE id = ? AND status = 'active'")
+        .bind(memberId)
+        .first();
+      if (!memberRow) return json({ error: 'One or more selected members are not active.' }, 400);
+      activeIds.push(memberId);
+    }
+
+    const previousIds = new Set(doc.accessMemberIds ?? []);
+    const grantedIds = activeIds.filter((id) => !previousIds.has(id));
+    doc.accessMemberIds = activeIds;
+    doc.accessMode = body.restrictAccess ? 'restricted' : 'inherit';
+    doc.updatedAt = new Date().toISOString();
+    await db
+      .prepare('UPDATE official_documents SET access_member_ids_json = ?, access_mode = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(activeIds), doc.accessMode, doc.updatedAt, doc.id)
+      .run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'doc_access_updated',
+      targetId: doc.id,
+      detail: `Updated explicit access for ${doc.docNumber} (${activeIds.length} member(s))`,
+      jurisdiction: 'GLOBAL',
+    });
+    for (const memberId of grantedIds) {
+      await insertNotification(db, memberId, doc.id, 'access_granted', `Access granted: ${doc.docNumber}`);
+    }
+    return json({ document: doc });
+  }
+
+  const documentReviewMatch = /^\/api\/documents\/([^/]+)\/review$/.exec(path);
+  if (documentReviewMatch) {
+    const docId = decodeURIComponent(documentReviewMatch[1]);
+    const doc = await loadDocumentWithVersions(db, docId);
+    if (!doc) return json({ error: 'Document not found.' }, 404);
+    if (!canAccessDocument(doc, user)) return json({ error: 'You do not have access to this document.' }, 403);
+
+    if (method === 'GET') {
+      const result = await db
+        .prepare('SELECT * FROM document_review_items WHERE document_id = ? ORDER BY created_at ASC')
+        .bind(doc.id)
+        .all();
+      return json({ items: result.results.map(rowToReviewItem) });
+    }
+
+    if (method === 'POST') {
+      if (!['draft', 'pending_approval', 'rejected'].includes(doc.status)) {
+        return json({ error: 'Review items can only be added before a document is issued.' }, 409);
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const kind = body.kind;
+      const text = typeof body.body === 'string' ? body.body.trim() : '';
+      const parentItemId = typeof body.parentItemId === 'string' ? body.parentItemId.trim() : '';
+      if (!text || text.length > 4000) return json({ error: 'Review text must be between 1 and 4000 characters.' }, 400);
+      if (!['comment', 'suggestion', 'task', 'reply'].includes(String(kind))) {
+        return json({ error: 'Unsupported review item type.' }, 400);
+      }
+      if ((kind === 'task' || kind === 'suggestion') && !canWriteDocuments(user)) {
+        return json({ error: 'Only document authors and approvers can create tasks or suggestions.' }, 403);
+      }
+      if ((kind === 'reply') !== Boolean(parentItemId)) {
+        return json({ error: 'Replies must reference a parent review item.' }, 400);
+      }
+
+      let parent: DocumentReviewItem | null = null;
+      if (parentItemId) {
+        const row = await db
+          .prepare('SELECT * FROM document_review_items WHERE id = ? AND document_id = ?')
+          .bind(parentItemId, doc.id)
+          .first();
+        if (!row) return json({ error: 'Review thread not found.' }, 404);
+        parent = rowToReviewItem(row);
+        if (parent.parentItemId || parent.status !== 'open') {
+          return json({ error: 'Replies can only be added to open top-level threads.' }, 409);
+        }
+      }
+
+      const assignedTo = typeof body.assignedTo === 'string' ? body.assignedTo.trim() : '';
+      if (kind === 'task' && !assignedTo) return json({ error: 'Tasks must be assigned to an active member.' }, 400);
+      if (
+        body.mentionedMemberIds !== undefined &&
+        (!Array.isArray(body.mentionedMemberIds) ||
+          body.mentionedMemberIds.length > 20 ||
+          body.mentionedMemberIds.some((id) => typeof id !== 'string' || !id.trim()))
+      ) {
+        return json({ error: 'Mentioned member IDs must be valid strings (maximum 20).' }, 400);
+      }
+      const rawMentionIds = (body.mentionedMemberIds as string[] | undefined) ?? [];
+      const mentionIds = [...new Set(rawMentionIds.map((id) => id.trim()))];
+      if (mentionIds.length !== rawMentionIds.length) {
+        return json({ error: 'Mentioned member IDs must be unique.' }, 400);
+      }
+      if (mentionIds.length > 20) return json({ error: 'A review item can mention up to 20 members.' }, 400);
+      if (assignedTo && kind !== 'task') return json({ error: 'Only tasks can have an assignee.' }, 400);
+      const recipients = new Set([...mentionIds, ...(assignedTo ? [assignedTo] : [])]);
+      for (const memberId of recipients) {
+        const memberRow = await db
+          .prepare("SELECT * FROM members WHERE id = ? AND status = 'active'")
+          .bind(memberId)
+          .first();
+        if (!memberRow || !canAccessDocument(doc, rowToMember(memberRow))) {
+          return json({ error: 'Every assignee or mentioned member must be active and have document access.' }, 400);
+        }
+      }
+      if (assignedTo && kind === 'task' && !canWriteDocuments(user)) {
+        return json({ error: 'Tasks can only be assigned by document authors and approvers.' }, 403);
+      }
+      if (
+        assignedTo &&
+        !['admin', 'approver', 'author'].includes(
+          String((await db.prepare('SELECT role FROM members WHERE id = ?').bind(assignedTo).first<{ role: string }>())?.role ?? '')
+        )
+      ) {
+        return json({ error: 'Tasks can only be assigned to authors, approvers, or administrators.' }, 400);
+      }
+      if (kind === 'reply' && (assignedTo || body.dueAt)) {
+        return json({ error: 'Replies cannot include task assignment or due dates.' }, 400);
+      }
+      const dueAt = typeof body.dueAt === 'string' && body.dueAt.trim() ? body.dueAt.trim() : null;
+      if (dueAt) {
+        const dueDate = new Date(`${dueAt}T00:00:00.000Z`);
+        if (
+          !/^\d{4}-\d{2}-\d{2}$/.test(dueAt) ||
+          !Number.isFinite(dueDate.getTime()) ||
+          dueDate.toISOString().slice(0, 10) !== dueAt ||
+          dueAt < new Date().toISOString().slice(0, 10)
+        ) {
+          return json({ error: 'Task due dates must be valid and not in the past.' }, 400);
+        }
+      }
+      if (dueAt && kind !== 'task') return json({ error: 'Only tasks can have a due date.' }, 400);
+
+      const id = `rev-${randomBase64Url(12)}`;
+      const now = new Date().toISOString();
+      const anchorText = typeof body.anchorText === 'string' ? body.anchorText.trim().slice(0, 500) : '';
+      await db
+        .prepare(
+          `INSERT INTO document_review_items
+           (id, document_id, parent_item_id, kind, body, anchor_text, assigned_to, due_at, mentioned_member_ids_json, status, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`
+        )
+        .bind(
+          id,
+          doc.id,
+          parent?.id ?? null,
+          kind,
+          text,
+          anchorText,
+          assignedTo || null,
+          dueAt,
+          JSON.stringify(mentionIds),
+          user.id,
+          now,
+          now
+        )
+        .run();
+      const item: DocumentReviewItem = {
+        id,
+        documentId: doc.id,
+        parentItemId: parent?.id,
+        kind: kind as DocumentReviewItem['kind'],
+        body: text,
+        anchorText: anchorText || undefined,
+        assignedTo: assignedTo || undefined,
+        dueAt: dueAt || undefined,
+        mentionedMemberIds: mentionIds,
+        status: 'open',
+        createdBy: user.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (kind === 'reply' && parent) {
+        for (const recipientId of new Set([parent.createdBy, parent.assignedTo, ...mentionIds].filter((id): id is string => Boolean(id)))) {
+          if (recipientId !== user.id) {
+            await insertNotification(
+              db,
+              recipientId,
+              doc.id,
+              mentionIds.includes(recipientId) ? 'mentioned' : 'review_reply',
+              `New reply: ${doc.docNumber}`,
+              item.id
+            );
+          }
+        }
+      } else {
+        for (const recipientId of recipients) {
+          if (recipientId !== user.id) {
+            await insertNotification(
+              db,
+              recipientId,
+              doc.id,
+              recipientId === assignedTo ? 'review_assigned' : 'mentioned',
+              `${kind === 'task' ? 'Task assigned' : kind === 'suggestion' ? 'Review suggestion' : 'Mention'}: ${doc.docNumber}`,
+              item.id
+            );
+          }
+        }
+        const author = await db
+          .prepare('SELECT id FROM members WHERE login_id = ? AND status = ?')
+          .bind(doc.createdBy, 'active')
+          .first<{ id: string }>();
+        if (author && author.id !== user.id && !recipients.has(author.id)) {
+          await insertNotification(db, author.id, doc.id, 'review_reply', `New review activity: ${doc.docNumber}`, item.id);
+        }
+      }
+      await insertAudit(db, {
+        actorLoginId: user.loginId,
+        action: 'review_item_created',
+        targetId: doc.id,
+        detail: `Added ${String(kind)} to ${doc.docNumber}`,
+        jurisdiction: 'GLOBAL',
+      });
+      return json({ item }, 201);
+    }
+  }
+
+  const reviewItemMatch = /^\/api\/documents\/([^/]+)\/review\/([^/]+)$/.exec(path);
+  if (reviewItemMatch && method === 'POST') {
+    const docId = decodeURIComponent(reviewItemMatch[1]);
+    const itemId = decodeURIComponent(reviewItemMatch[2]);
+    const doc = await loadDocumentWithVersions(db, docId);
+    if (!doc) return json({ error: 'Document not found.' }, 404);
+    if (!canAccessDocument(doc, user)) return json({ error: 'You do not have access to this document.' }, 403);
+    const itemRow = await db
+      .prepare('SELECT * FROM document_review_items WHERE id = ? AND document_id = ?')
+      .bind(itemId, doc.id)
+      .first();
+    if (!itemRow) return json({ error: 'Review item not found.' }, 404);
+    const item = rowToReviewItem(itemRow);
+    const body = (await request.json().catch(() => ({}))) as { action?: string };
+    const action = body.action;
+    const isOwner = doc.createdBy === user.loginId || user.role === 'admin';
+    const isItemParticipant = item.createdBy === user.id || item.assignedTo === user.id;
+    if (!['resolve', 'accept', 'reject'].includes(String(action))) {
+      return json({ error: 'Unsupported review action.' }, 400);
+    }
+    if (item.status !== 'open') return json({ error: 'This review item is already closed.' }, 409);
+    if (action === 'resolve' ? !(isOwner || isItemParticipant) : !isOwner) {
+      return json({ error: 'You are not allowed to close this review item.' }, 403);
+    }
+    if (action !== 'resolve' && item.kind !== 'suggestion') {
+      return json({ error: 'Only suggestions can be accepted or rejected.' }, 400);
+    }
+    const status = action === 'resolve' ? 'resolved' : action === 'accept' ? 'accepted' : 'rejected';
+    const now = new Date().toISOString();
+    await db
+      .prepare('UPDATE document_review_items SET status = ?, updated_at = ? WHERE id = ? AND status = ?')
+      .bind(status, now, item.id, 'open')
+      .run();
+    item.status = status;
+    item.updatedAt = now;
+    const participantIds = new Set([item.createdBy, ...(item.assignedTo ? [item.assignedTo] : [])]);
+    for (const recipientId of participantIds) {
+      if (recipientId !== user.id) {
+        await insertNotification(db, recipientId, doc.id, 'review_reply', `Review ${status}: ${doc.docNumber}`, item.id);
+      }
+    }
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'review_item_updated',
+      targetId: doc.id,
+      detail: `${status} review item ${item.id} for ${doc.docNumber}`,
+      jurisdiction: 'GLOBAL',
+    });
+    return json({ item });
+  }
+
   if (path === '/api/translate' && method === 'POST') {
     if (!canWriteDocuments(user)) return json({ error: 'Document author or higher role is required.' }, 403);
     return json({ error: 'Translation service is not configured. Draft translations manually.' }, 503);
@@ -1757,8 +2442,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         recipientName: String(b.recipientName || '').trim(),
         recipientOrg: String(b.recipientOrg || '').trim(),
         recipientEmail: String(b.recipientEmail || '').trim(),
-        recipientMemberIds: Array.isArray(b.recipientMemberIds)
-          ? (b.recipientMemberIds as string[])
+        recipientMemberIds: b.recipientMemberIds !== undefined
+          ? await sanitizeRecipientMemberIds(db, b.recipientMemberIds)
           : prev.recipientMemberIds,
         ccLine: String(b.ccLine || '').trim(),
         bodyHtml: defaultContent.bodyHtml,
@@ -1820,6 +2505,18 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
 
       await insertVersionSnapshot(db, updated.id, snapshot);
       updated.versions = [snapshot, ...existingVersions].slice(0, 50);
+      if (prev.status !== 'pending_approval' && updated.status === 'pending_approval') {
+        const firstApprover = updated.approvalSteps.find((step) => step.status === 'pending');
+        if (firstApprover) {
+          await insertNotification(
+            db,
+            firstApprover.approverId,
+            updated.id,
+            'approval_requested',
+            `Approval requested: ${updated.docNumber}`
+          );
+        }
+      }
       return json({ document: updated });
     }
 
@@ -1857,7 +2554,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       recipientName: String(b.recipientName || '').trim(),
       recipientOrg: String(b.recipientOrg || '').trim(),
       recipientEmail: String(b.recipientEmail || '').trim(),
-      recipientMemberIds: Array.isArray(b.recipientMemberIds) ? (b.recipientMemberIds as string[]) : [],
+      recipientMemberIds: await sanitizeRecipientMemberIds(db, b.recipientMemberIds),
       ccLine: String(b.ccLine || '').trim(),
       bodyHtml: defaultContent.bodyHtml,
       securityLevel: (b.securityLevel || 'internal') as SecurityLevel,
@@ -1922,6 +2619,18 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       .run();
 
     await insertVersionSnapshot(db, created.id, initialSnapshot);
+    if (created.status === 'pending_approval') {
+      const firstApprover = created.approvalSteps.find((step) => step.status === 'pending');
+      if (firstApprover) {
+        await insertNotification(
+          db,
+          firstApprover.approverId,
+          created.id,
+          'approval_requested',
+          `Approval requested: ${created.docNumber}`
+        );
+      }
+    }
     return json({ document: created }, 201);
   }
 
@@ -2065,6 +2774,31 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       detail: `${doc.docNumber} ${decision}${comment ? ` — ${comment.slice(0, 80)}` : ''}`,
       jurisdiction: 'GLOBAL',
     });
+    const author = await db
+      .prepare('SELECT id FROM members WHERE login_id = ? AND status = ?')
+      .bind(doc.createdBy, 'active')
+      .first<{ id: string }>();
+    if (author && author.id !== user.id) {
+      await insertNotification(
+        db,
+        author.id,
+        doc.id,
+        'approval_updated',
+        `${decision === 'approved' ? 'Approval granted' : 'Changes requested'}: ${doc.docNumber}`
+      );
+    }
+    const nextApprover = doc.approvalSteps
+      .filter((step) => step.status === 'pending')
+      .sort((a, b) => a.order - b.order)[0];
+    if (nextApprover && nextApprover.approverId !== user.id) {
+      await insertNotification(
+        db,
+        nextApprover.approverId,
+        doc.id,
+        'approval_requested',
+        `Approval requested: ${doc.docNumber}`
+      );
+    }
     return json({ document: doc });
   }
 
@@ -2288,6 +3022,17 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         detail: `Dispatched ${doc.docNumber} via ${channel}${deliveryMode ? ` (${deliveryMode})` : ''} to ${target}${officialPdfSha256 ? ` [sha256:${officialPdfSha256.slice(0, 12)}]` : ''}`,
         jurisdiction: 'GLOBAL',
       });
+      if (channel === 'portal') {
+        for (const recipientId of doc.recipientMemberIds) {
+          await insertNotification(
+            db,
+            recipientId,
+            doc.id,
+            'access_granted',
+            `Document delivered to portal inbox: ${doc.docNumber}`
+          );
+        }
+      }
       return json({
         document: doc,
         dispatch: record,

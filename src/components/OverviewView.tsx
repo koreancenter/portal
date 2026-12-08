@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   FileText,
@@ -10,14 +10,19 @@ import {
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import type {
+  Announcement,
+  AnnouncementInput,
   AuthUser,
   DocumentTemplate,
   Member,
+  MemberGroup,
   MemberRole,
   OfficialDocument,
   PrivacyAuditEntry,
+  UserNotification,
 } from '../types';
 import { getDocumentStatusLabel } from '../utils/docLabels';
+import { AnnouncementsPanel } from './AnnouncementsPanel';
 import type { WorkspaceTab } from './WorkspaceSidebar';
 
 interface OverviewViewProps {
@@ -27,7 +32,14 @@ interface OverviewViewProps {
   documents: OfficialDocument[];
   templates: DocumentTemplate[];
   auditLogs: PrivacyAuditEntry[];
+  notifications: UserNotification[];
+  announcements: Announcement[];
+  groups: MemberGroup[];
   onOpenDocument: (docId: string) => void;
+  onMarkNotificationRead: (notificationId: string) => Promise<void>;
+  onSaveAnnouncement: (input: AnnouncementInput & { id?: string }) => Promise<Announcement>;
+  onDeleteAnnouncement: (announcementId: string) => Promise<void>;
+  onMarkAnnouncementRead: (announcementId: string) => Promise<void>;
   onEditDocument: (doc: OfficialDocument) => void;
   onUseTemplate: (tpl: DocumentTemplate) => void;
   onOpenChangePassword: () => void;
@@ -57,13 +69,45 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   documents,
   templates,
   auditLogs,
+  notifications,
+  announcements,
+  groups,
   onOpenDocument,
+  onMarkNotificationRead,
+  onSaveAnnouncement,
+  onDeleteAnnouncement,
+  onMarkAnnouncementRead,
   onEditDocument,
   onUseTemplate,
   onOpenChangePassword,
   onNavigate,
 }) => {
   const role = currentUser.role;
+  const [notificationError, setNotificationError] = useState('');
+  const markNotificationRead = async (notificationId: string) => {
+    setNotificationError('');
+    try {
+      await onMarkNotificationRead(notificationId);
+    } catch (error) {
+      setNotificationError(error instanceof Error ? error.message : 'Failed to mark notification as read.');
+    }
+  };
+  const notificationLabel = (notification: UserNotification) => {
+    switch (notification.kind) {
+      case 'review_assigned':
+        return t.overview.notificationReviewAssigned;
+      case 'mentioned':
+        return t.overview.notificationMentioned;
+      case 'review_reply':
+        return t.overview.notificationReply;
+      case 'approval_requested':
+        return t.overview.notificationApprovalRequested;
+      case 'approval_updated':
+        return t.overview.notificationApprovalUpdated;
+      case 'access_granted':
+        return t.overview.notificationAccessGranted;
+    }
+  };
 
   const roleLabel = (r: MemberRole) => {
     if (r === 'admin') return t.members.roleAdmin;
@@ -343,6 +387,61 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           )}
         </div>
       </div>
+
+      <AnnouncementsPanel
+        t={t}
+        currentUser={currentUser}
+        groups={groups}
+        announcements={announcements}
+        onSave={onSaveAnnouncement}
+        onDelete={onDeleteAnnouncement}
+        onMarkRead={onMarkAnnouncementRead}
+      />
+
+      <section aria-label={t.overview.notificationTitle} className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-bold text-[var(--kcn-text)]">{t.overview.notificationTitle}</h2>
+          <span className="rounded-full bg-[var(--kcn-accent-soft)] px-2.5 py-1 text-xs font-mono text-[var(--kcn-accent)]">
+            {notifications.filter((notification) => !notification.readAt).length}
+          </span>
+        </div>
+        {notifications.length === 0 ? (
+          <p className="mt-3 text-sm text-[var(--kcn-text-muted)]">{t.overview.notificationEmpty}</p>
+        ) : (
+          <ul className="mt-3 divide-y divide-[var(--kcn-border)]">
+            {notifications.slice(0, 8).map((notification) => {
+              const docNumber = documents.find((doc) => doc.id === notification.documentId)?.docNumber;
+              return (
+                <li key={notification.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenDocument(notification.documentId)}
+                    className={`min-w-0 flex-1 text-left text-sm hover:text-[var(--kcn-accent)] ${notification.readAt ? 'text-[var(--kcn-text-muted)]' : 'font-semibold text-[var(--kcn-text)]'}`}
+                  >
+                    <span>{notificationLabel(notification)}</span>
+                    {docNumber && <span className="ml-2 font-mono text-xs">{docNumber}</span>}
+                    <span className="ml-2 block text-xs font-normal text-[var(--kcn-text-subtle)]">
+                      {notification.createdAt.slice(0, 16).replace('T', ' ')}
+                    </span>
+                  </button>
+                  {!notification.readAt && (
+                    <button
+                      type="button"
+                      onClick={() => void markNotificationRead(notification.id)}
+                      className="rounded-md border border-[var(--kcn-border-strong)] px-2.5 py-1.5 text-xs text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]"
+                    >
+                      {t.overview.notificationMarkRead}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {notificationError && (
+          <p role="alert" className="mt-2 text-sm text-[var(--kcn-danger)]">{notificationError}</p>
+        )}
+      </section>
 
       {/* ====================================================================
           ROLE 1: ADMIN OVERVIEW (Operations, Pending Approvals, Branch & Audits)

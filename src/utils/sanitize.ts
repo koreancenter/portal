@@ -21,6 +21,8 @@ const ALLOWED_TAGS = [
   'blockquote',
   'hr',
   'table',
+  'colgroup',
+  'col',
   'thead',
   'tbody',
   'tr',
@@ -31,9 +33,18 @@ const ALLOWED_TAGS = [
   'img',
 ];
 
-const ALLOWED_ATTR = ['style', 'colspan', 'rowspan', 'class', 'src', 'alt', 'width', 'height'];
+const ALLOWED_ATTR = ['style', 'colspan', 'rowspan', 'class', 'src', 'alt', 'width', 'height', 'start'];
 
 const SAFE_TEXT_ALIGN = new Set(['left', 'center', 'right', 'justify']);
+const SAFE_COLOR = /^#[0-9a-f]{3,8}$/i;
+
+export function normalizeSafeTextColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (SAFE_COLOR.test(value)) return value.toLowerCase();
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i.exec(value);
+  if (!rgb || rgb.slice(1).some((component) => Number(component) > 255)) return null;
+  return `#${rgb.slice(1).map((component) => Number(component).toString(16).padStart(2, '0')).join('')}`;
+}
 
 function sanitizeStyleValue(rawStyle: string): string | null {
   const safeParts: string[] = [];
@@ -48,8 +59,13 @@ function sanitizeStyleValue(rawStyle: string): string | null {
 
     if (prop === 'text-align' && SAFE_TEXT_ALIGN.has(val.toLowerCase())) {
       safeParts.push(`text-align: ${val.toLowerCase()}`);
+    } else if (prop === 'color') {
+      const color = normalizeSafeTextColor(val);
+      if (color) safeParts.push(`color: ${color}`);
+    } else if (prop === 'margin-left' && /^(0(?:\.0+)?|(?:[1-9]|1[0-2])(?:\.[0-9]+)?)rem$/.test(val)) {
+      safeParts.push(`margin-left: ${val}`);
     } else if (
-      (prop === 'width' || prop === 'max-width' || prop === 'height' || prop === 'max-height') &&
+      (prop === 'width' || prop === 'min-width' || prop === 'max-width' || prop === 'height' || prop === 'max-height') &&
       /^(auto|\d{1,4}(px|%))$/.test(val)
     ) {
       safeParts.push(`${prop}: ${val}`);
@@ -66,6 +82,12 @@ let hookRegistered = false;
 function ensureSafeHooks(): void {
   if (hookRegistered) return;
   DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
+    if (data.attrName === 'start') {
+      if (node.nodeName.toLowerCase() !== 'ol' || !/^-?\d{1,9}$/.test(data.attrValue)) {
+        data.keepAttr = false;
+      }
+      return;
+    }
     if (data.attrName === 'style') {
       const cleaned = sanitizeStyleValue(data.attrValue || '');
       if (cleaned) {

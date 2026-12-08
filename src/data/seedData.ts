@@ -26,6 +26,7 @@ export const DEFAULT_DOCUMENT_DESIGN: DocumentDesign = {
   contactLine: 'Tel. +82-2-730-4800 · secretariat@koreancenter.net',
   showSeal: true,
   showApprovalBox: true,
+  approvalBoxLabels: ['담당', '팀장', '본부장', '대표'],
   sealLabel: '한국센터글로벌네트워크장인',
   watermarkText: '',
   density: 'standard',

@@ -202,7 +202,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   return (
     <div className="space-y-5 sm:space-y-7">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border)] pb-4 sm:pb-6">
+      <div className="flex items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4">
         <div className="min-w-0">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)] truncate">
             {t.members.title}
@@ -210,38 +210,42 @@ export const MembersView: React.FC<MembersViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            aria-label={maskPii ? t.members.unmaskPii : t.members.maskPii}
-            title={maskPii ? t.members.unmaskPii : t.members.maskPii}
-            onClick={onToggleMaskPii}
-            className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
-          >
-            {maskPii ? <Eye className="w-4 h-4" aria-hidden="true" /> : <EyeOff className="w-4 h-4" aria-hidden="true" />}
-          </button>
+          <div className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5">
+            <button
+              type="button"
+              aria-label={maskPii ? t.members.unmaskPii : t.members.maskPii}
+              title={maskPii ? t.members.unmaskPii : t.members.maskPii}
+              onClick={onToggleMaskPii}
+              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
+            >
+              {maskPii ? <Eye className="w-4 h-4" aria-hidden="true" /> : <EyeOff className="w-4 h-4" aria-hidden="true" />}
+            </button>
 
-          {canManageMembers && (
-            <>
+            {canManageMembers && (
               <button
                 type="button"
                 aria-label={t.members.manageGroups}
                 title={t.members.manageGroups}
                 onClick={() => setShowGroupsModal(true)}
-                className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
               >
                 <FolderCog className="w-4 h-4" aria-hidden="true" />
               </button>
+            )}
+          </div>
 
+          {canManageMembers && (
+            <div className="inline-flex items-center rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent)] p-0.5">
               <button
                 type="button"
                 aria-label={t.members.addMember}
                 title={t.members.addMember}
                 onClick={() => setShowCreateModal(true)}
-                className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" aria-hidden="true" />
               </button>
-            </>
+            </div>
           )}
         </div>
       </div>

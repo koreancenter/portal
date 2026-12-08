@@ -25,11 +25,13 @@ import type {
   DesignSectionPreset,
   DocumentDesign,
   DocumentTemplate,
+  DocumentReviewItem,
   Member,
   MemberGroup,
   MemberRole,
   OfficialDocument,
   PrivacyAuditEntry,
+  UserNotification,
 } from './src/types';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
@@ -118,6 +120,8 @@ interface ServerStore {
   shareLinks: Record<string, ShareLinkRecord>;
   passwordResetTokens: Record<string, PasswordResetTokenRecord>; // sha256(token) -> record
   auditLogs: PrivacyAuditEntry[];
+  reviewItems: DocumentReviewItem[];
+  notifications: UserNotification[];
 }
 
 interface AuthSession extends AuthUser {
@@ -215,9 +219,22 @@ function loadStore(): ServerStore {
       const parsed = JSON.parse(raw) as ServerStore;
       if (Array.isArray(parsed.members) && Array.isArray(parsed.documents)) {
         let migrated = false;
+        if (!Array.isArray(parsed.reviewItems)) {
+          migrated = true;
+          parsed.reviewItems = [];
+        }
+        if (!Array.isArray(parsed.notifications)) {
+          migrated = true;
+          parsed.notifications = [];
+        }
         const seedById = new Map(SEED_DOCUMENTS.map((d) => [d.id, d]));
         parsed.documents = parsed.documents.map((doc) => {
-          let nextDoc = doc;
+          let nextDoc = {
+            ...doc,
+            accessMemberIds: Array.isArray(doc.accessMemberIds) ? doc.accessMemberIds : [],
+            accessMode: doc.accessMode === 'restricted' ? 'restricted' as const : 'inherit' as const,
+          };
+          if (!Array.isArray(doc.accessMemberIds) || !doc.accessMode) migrated = true;
           const seeded = seedById.get(doc.id);
           if (!Array.isArray(nextDoc.tags)) {
             migrated = true;
@@ -308,6 +325,8 @@ function loadStore(): ServerStore {
     shareLinks: {},
     passwordResetTokens: {},
     auditLogs: structuredClone(SEED_AUDIT_LOGS),
+    reviewItems: [],
+    notifications: [],
   };
   saveStore(initial);
   return initial;
@@ -327,6 +346,30 @@ function addAudit(store: ServerStore, entry: Omit<PrivacyAuditEntry, 'id' | 'tim
   if (store.auditLogs.length > 250) {
     store.auditLogs = store.auditLogs.slice(0, 250);
   }
+}
+
+function addNotification(
+  store: ServerStore,
+  recipientId: string,
+  documentId: string,
+  kind: UserNotification['kind'],
+  title: string,
+  reviewItemId?: string
+): void {
+  store.notifications.unshift({
+    id: `ntf-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    recipientId,
+    documentId,
+    reviewItemId,
+    kind,
+    title: title.slice(0, 180),
+    createdAt: new Date().toISOString(),
+  });
+  if (store.notifications.length > 3000) store.notifications.length = 3000;
+}
+
+function userNotifications(store: ServerStore, recipientId: string): UserNotification[] {
+  return store.notifications.filter((notification) => notification.recipientId === recipientId).slice(0, 50);
 }
 
 interface AuthedRequest extends Request {
@@ -415,8 +458,10 @@ function getClientIp(req: Request): string {
 function canAccessDocument(doc: OfficialDocument, user: AuthUser): boolean {
   if (user.role === 'admin') return true;
   if (doc.createdBy === user.loginId) return true;
+  if (doc.accessMemberIds?.includes(user.id)) return true;
   if (doc.approvalSteps.some((s) => s.approverId === user.id)) return true;
   if (doc.recipientMemberIds?.includes(user.id)) return true;
+  if (doc.accessMode === 'restricted') return false;
   return doc.securityLevel === 'public' || doc.securityLevel === 'internal';
 }
 
@@ -972,7 +1017,25 @@ async function startServer(): Promise<void> {
       templates: store.templates,
       designLibrary: store.designLibrary,
       auditLogs: scopedAuditLogs,
+      notifications: userNotifications(store, user.id),
     });
+  });
+
+  app.get('/api/notifications', requireAuth(store), (req: AuthedRequest, res) => {
+    res.json({ notifications: userNotifications(store, req.authUser!.id) });
+  });
+
+  app.post('/api/notifications/:id/read', requireAuth(store), (req: AuthedRequest, res) => {
+    const notification = store.notifications.find(
+      (item) => item.id === req.params.id && item.recipientId === req.authUser!.id
+    );
+    if (!notification || notification.readAt) {
+      res.status(404).json({ error: 'Notification not found or already read.' });
+      return;
+    }
+    notification.readAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ ok: true });
   });
 
   // Member Groups: Create or Update (Admin & Author)
@@ -1314,6 +1377,12 @@ async function startServer(): Promise<void> {
       updated.versions = [snapshot, ...existingVersions].slice(0, 50);
 
       store.documents[existingIdx] = updated;
+      if (prev.status !== 'pending_approval' && updated.status === 'pending_approval') {
+        const firstApprover = updated.approvalSteps.find((step) => step.status === 'pending');
+        if (firstApprover) {
+          addNotification(store, firstApprover.approverId, updated.id, 'approval_requested', `Approval requested: ${updated.docNumber}`);
+        }
+      }
       saveStore(store);
       res.json({ document: updated });
       return;
@@ -1352,6 +1421,8 @@ async function startServer(): Promise<void> {
         ...store.designLibrary.defaultDesign,
       }),
       approvalSteps: sanitizeSubmittedApprovalSteps(b.approvalSteps, store.members),
+      accessMemberIds: [],
+      accessMode: 'inherit',
       attachments: Array.isArray(b.attachments) ? b.attachments : [],
       dispatches: [],
       versions: [],
@@ -1370,6 +1441,12 @@ async function startServer(): Promise<void> {
     ];
 
     store.documents.unshift(created);
+    if (created.status === 'pending_approval') {
+      const firstApprover = created.approvalSteps.find((step) => step.status === 'pending');
+      if (firstApprover) {
+        addNotification(store, firstApprover.approverId, created.id, 'approval_requested', `Approval requested: ${created.docNumber}`);
+      }
+    }
     saveStore(store);
     res.status(201).json({ document: created });
   });
@@ -1442,6 +1519,272 @@ async function startServer(): Promise<void> {
       affectedIds: result.affectedIds,
       auditLogs: store.auditLogs,
     });
+  });
+
+  app.post('/api/documents/:id/access', requireAuth(store), (req: AuthedRequest, res) => {
+    const doc = store.documents.find((item) => item.id === req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canMutateDocument(doc, req.authUser!)) {
+      res.status(403).json({ error: 'Only the document owner or an administrator can manage access.' });
+      return;
+    }
+    const { memberIds, restrictAccess } = req.body ?? {};
+    if (!Array.isArray(memberIds) || memberIds.length > 100 || typeof restrictAccess !== 'boolean') {
+      res.status(400).json({ error: 'Provide up to 100 member IDs and a restrictAccess flag.' });
+      return;
+    }
+    const rawMemberIds = memberIds as unknown[];
+    const normalizedIds: string[] = rawMemberIds
+      .filter((id): id is string => typeof id === 'string')
+      .map((id) => id.trim());
+    const ids = [...new Set(normalizedIds)];
+    if (ids.length !== rawMemberIds.length || ids.some((id) => !id)) {
+      res.status(400).json({ error: 'Member IDs must be unique non-empty strings.' });
+      return;
+    }
+    for (const id of ids) {
+      if (!store.members.some((member) => member.id === id && member.status === 'active')) {
+        res.status(400).json({ error: 'One or more selected members are not active.' });
+        return;
+      }
+    }
+    const existing = new Set(doc.accessMemberIds ?? []);
+    const newlyGranted = ids.filter((id) => !existing.has(id));
+    doc.accessMemberIds = ids;
+    doc.accessMode = restrictAccess ? 'restricted' : 'inherit';
+    doc.updatedAt = new Date().toISOString();
+    for (const memberId of newlyGranted) {
+      addNotification(store, memberId, doc.id, 'access_granted', `Access granted: ${doc.docNumber}`);
+    }
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'doc_access_updated',
+      targetId: doc.id,
+      detail: `Updated explicit access for ${doc.docNumber} (${ids.length} member(s))`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ document: withVerificationToken(doc) });
+  });
+
+  app.get('/api/documents/:id/review', requireAuth(store), (req: AuthedRequest, res) => {
+    const doc = store.documents.find((item) => item.id === req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canAccessDocument(doc, req.authUser!)) {
+      res.status(403).json({ error: 'You do not have access to this document.' });
+      return;
+    }
+    res.json({ items: store.reviewItems.filter((item) => item.documentId === doc.id) });
+  });
+
+  app.post('/api/documents/:id/review', requireAuth(store), (req: AuthedRequest, res) => {
+    const doc = store.documents.find((item) => item.id === req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const user = req.authUser!;
+    if (!canAccessDocument(doc, user)) {
+      res.status(403).json({ error: 'You do not have access to this document.' });
+      return;
+    }
+    if (!['draft', 'pending_approval', 'rejected'].includes(doc.status)) {
+      res.status(409).json({ error: 'Review items can only be added before a document is issued.' });
+      return;
+    }
+    const { kind, parentItemId, assignedTo, dueAt } = req.body ?? {};
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    if (!body || body.length > 4000) {
+      res.status(400).json({ error: 'Review text must be between 1 and 4000 characters.' });
+      return;
+    }
+    if (!['comment', 'suggestion', 'task', 'reply'].includes(kind)) {
+      res.status(400).json({ error: 'Unsupported review item type.' });
+      return;
+    }
+    if ((kind === 'task' || kind === 'suggestion') && !canWriteDocuments(user)) {
+      res.status(403).json({ error: 'Only document authors and approvers can create tasks or suggestions.' });
+      return;
+    }
+    if ((kind === 'reply') !== Boolean(parentItemId)) {
+      res.status(400).json({ error: 'Replies must reference a parent review item.' });
+      return;
+    }
+    let parent: DocumentReviewItem | undefined;
+    if (parentItemId) {
+      parent = store.reviewItems.find((item) => item.id === parentItemId && item.documentId === doc.id);
+      if (!parent) {
+        res.status(404).json({ error: 'Review thread not found.' });
+        return;
+      }
+      if (parent.parentItemId || parent.status !== 'open') {
+        res.status(409).json({ error: 'Replies can only be added to open top-level threads.' });
+        return;
+      }
+    }
+    const assigneeId = typeof assignedTo === 'string' ? assignedTo.trim() : '';
+    if (kind === 'task' && !assigneeId) {
+      res.status(400).json({ error: 'Tasks must be assigned to an active member.' });
+      return;
+    }
+    if (assigneeId && kind !== 'task') {
+      res.status(400).json({ error: 'Only tasks can have an assignee.' });
+      return;
+    }
+    const rawMentionInput: unknown = req.body?.mentionedMemberIds;
+    if (
+      rawMentionInput !== undefined &&
+      (!Array.isArray(rawMentionInput) ||
+        rawMentionInput.length > 20 ||
+        rawMentionInput.some((id: unknown) => typeof id !== 'string' || !id.trim()))
+    ) {
+      res.status(400).json({ error: 'Mentioned member IDs must be valid strings (maximum 20).' });
+      return;
+    }
+    const rawMentionIds: string[] = Array.isArray(rawMentionInput)
+      ? rawMentionInput.map((id: string) => id.trim())
+      : [];
+    const mentionIds = [...new Set(rawMentionIds)];
+    if (mentionIds.length > 20 || mentionIds.length !== rawMentionIds.length) {
+      res.status(400).json({ error: 'A review item can mention up to 20 unique members.' });
+      return;
+    }
+    if (kind === 'reply' && (assigneeId || dueAt)) {
+      res.status(400).json({ error: 'Replies cannot include task assignment or due dates.' });
+      return;
+    }
+    const recipients = new Set([...mentionIds, ...(assigneeId ? [assigneeId] : [])]);
+    for (const memberId of recipients) {
+      const member = store.members.find((candidate) => candidate.id === memberId && candidate.status === 'active');
+      if (!member || !canAccessDocument(doc, member)) {
+        res.status(400).json({ error: 'Every assignee or mentioned member must be active and have document access.' });
+        return;
+      }
+    }
+    if (kind === 'task' && !store.members.some((member) => member.id === assigneeId && ['admin', 'approver', 'author'].includes(member.role))) {
+      res.status(400).json({ error: 'Tasks can only be assigned to authors, approvers, or administrators.' });
+      return;
+    }
+    const normalizedDueAt = typeof dueAt === 'string' && dueAt.trim() ? dueAt.trim() : undefined;
+    if (normalizedDueAt) {
+      const parsedDate = new Date(`${normalizedDueAt}T00:00:00.000Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedDueAt) || !Number.isFinite(parsedDate.getTime()) ||
+          parsedDate.toISOString().slice(0, 10) !== normalizedDueAt ||
+          normalizedDueAt < new Date().toISOString().slice(0, 10) || kind !== 'task') {
+        res.status(400).json({ error: 'Task due dates must be valid and not in the past.' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const item: DocumentReviewItem = {
+      id: `rev-${crypto.randomBytes(12).toString('base64url')}`,
+      documentId: doc.id,
+      parentItemId: parent?.id,
+      kind,
+      body,
+      anchorText: typeof req.body?.anchorText === 'string' ? req.body.anchorText.trim().slice(0, 500) || undefined : undefined,
+      assignedTo: assigneeId || undefined,
+      dueAt: normalizedDueAt,
+      mentionedMemberIds: mentionIds,
+      status: 'open',
+      createdBy: user.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.reviewItems.push(item);
+    if (kind === 'reply' && parent) {
+      for (const recipientId of new Set([parent.createdBy, parent.assignedTo, ...mentionIds].filter((id): id is string => Boolean(id)))) {
+        if (recipientId !== user.id) {
+          addNotification(store, recipientId, doc.id, mentionIds.includes(recipientId) ? 'mentioned' : 'review_reply', `New reply: ${doc.docNumber}`, item.id);
+        }
+      }
+    } else {
+      for (const recipientId of recipients) {
+        if (recipientId !== user.id) {
+          addNotification(
+            store,
+            recipientId,
+            doc.id,
+            recipientId === assigneeId ? 'review_assigned' : 'mentioned',
+            `${kind === 'task' ? 'Task assigned' : kind === 'suggestion' ? 'Review suggestion' : 'Mention'}: ${doc.docNumber}`,
+            item.id
+          );
+        }
+      }
+      const author = store.members.find((member) => member.loginId === doc.createdBy && member.status === 'active');
+      if (author && author.id !== user.id && !recipients.has(author.id)) {
+        addNotification(store, author.id, doc.id, 'review_reply', `New review activity: ${doc.docNumber}`, item.id);
+      }
+    }
+    addAudit(store, {
+      actorLoginId: user.loginId,
+      action: 'review_item_created',
+      targetId: doc.id,
+      detail: `Added ${kind} to ${doc.docNumber}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ item });
+  });
+
+  app.post('/api/documents/:id/review/:itemId', requireAuth(store), (req: AuthedRequest, res) => {
+    const doc = store.documents.find((item) => item.id === req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const user = req.authUser!;
+    if (!canAccessDocument(doc, user)) {
+      res.status(403).json({ error: 'You do not have access to this document.' });
+      return;
+    }
+    const item = store.reviewItems.find((candidate) => candidate.id === req.params.itemId && candidate.documentId === doc.id);
+    if (!item) {
+      res.status(404).json({ error: 'Review item not found.' });
+      return;
+    }
+    const action = req.body?.action;
+    if (!['resolve', 'accept', 'reject'].includes(action)) {
+      res.status(400).json({ error: 'Unsupported review action.' });
+      return;
+    }
+    if (item.status !== 'open') {
+      res.status(409).json({ error: 'This review item is already closed.' });
+      return;
+    }
+    const isOwner = user.role === 'admin' || doc.createdBy === user.loginId;
+    const isParticipant = item.createdBy === user.id || item.assignedTo === user.id;
+    if (action === 'resolve' ? !(isOwner || isParticipant) : !isOwner) {
+      res.status(403).json({ error: 'You are not allowed to close this review item.' });
+      return;
+    }
+    if (action !== 'resolve' && item.kind !== 'suggestion') {
+      res.status(400).json({ error: 'Only suggestions can be accepted or rejected.' });
+      return;
+    }
+    item.status = action === 'resolve' ? 'resolved' : action === 'accept' ? 'accepted' : 'rejected';
+    item.updatedAt = new Date().toISOString();
+    for (const recipientId of new Set([item.createdBy, ...(item.assignedTo ? [item.assignedTo] : [])])) {
+      if (recipientId !== user.id) {
+        addNotification(store, recipientId, doc.id, 'review_reply', `Review ${item.status}: ${doc.docNumber}`, item.id);
+      }
+    }
+    addAudit(store, {
+      actorLoginId: user.loginId,
+      action: 'review_item_updated',
+      targetId: doc.id,
+      detail: `${item.status} review item ${item.id} for ${doc.docNumber}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ item });
   });
 
   // Revert Official Document to a previous historical version (non-destructive)
@@ -1552,6 +1895,22 @@ async function startServer(): Promise<void> {
       detail: `${doc.docNumber} ${decision}${comment ? ` — ${comment.slice(0, 80)}` : ''}`,
       jurisdiction: 'GLOBAL',
     });
+    const author = store.members.find((member) => member.loginId === doc.createdBy && member.status === 'active');
+    if (author && author.id !== req.authUser!.id) {
+      addNotification(
+        store,
+        author.id,
+        doc.id,
+        'approval_updated',
+        `${decision === 'approved' ? 'Approval granted' : 'Changes requested'}: ${doc.docNumber}`
+      );
+    }
+    const nextApprover = [...doc.approvalSteps]
+      .filter((step) => step.status === 'pending')
+      .sort((a, b) => a.order - b.order)[0];
+    if (nextApprover && nextApprover.approverId !== req.authUser!.id) {
+      addNotification(store, nextApprover.approverId, doc.id, 'approval_requested', `Approval requested: ${doc.docNumber}`);
+    }
     saveStore(store);
     res.json({ document: withVerificationToken(doc) });
   });

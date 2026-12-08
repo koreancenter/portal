@@ -350,14 +350,14 @@ export const ShareDocViewer: React.FC<ShareDocViewerProps> = ({ token, t, locale
                   selected={selectedLanguage}
                   onSelect={(selected) => setLanguageChoice({ token, locale, selected })}
                 />
-                <OfficialDocPaper {...paperProps} title={content.title} bodyHtml={content.bodyHtml} paper={t.paper} />
+                <OfficialDocPaper {...paperProps} title={content.title} bodyHtml={content.bodyHtml} contentLanguage={selectedLanguage} paper={t.paper} />
                 {!payload.hasArchivedPdf && !payload.disableDownload && (
                   <div
                     ref={paperContainerRef}
                     aria-hidden="true"
                     className="fixed left-[-10000px] top-0 w-[794px] bg-white pointer-events-none print:hidden"
                   >
-                    <OfficialDocPaper {...paperProps} />
+                    <OfficialDocPaper {...paperProps} contentLanguage={languages.defaultLang} />
                   </div>
                 )}
               </>
