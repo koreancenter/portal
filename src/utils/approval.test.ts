@@ -78,6 +78,19 @@ test('electronic approval rejection requires comment and halts workflow', () => 
   assert.equal(getActiveApprovalStep(rejected.steps), null);
 });
 
+test('a designated actor without an approver role cannot make an approval decision', () => {
+  for (const role of ['author', 'member'] as const) {
+    const result = applyApprovalDecision({
+      steps: baseSteps,
+      actorId: 'm-rev',
+      actorRole: role,
+      decision: 'approved',
+      actedAtIso: '2026-11-26T01:05:00Z',
+    });
+    assert.equal(result.ok, false);
+  }
+});
+
 test('Stage 1 workflow guards lock post-submission edits and gate dispatch & official seal', () => {
   // Editable only when draft or rejected
   assert.equal(isDocumentEditable('draft'), true);

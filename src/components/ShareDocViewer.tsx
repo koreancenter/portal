@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import { apiClient } from '../lib/apiClient';
-import type { DocumentStatus, Locale, ShareLinkPayload } from '../types';
+import type { DocumentStatus, Locale, ShareLinkPayload, ShareVerificationPayload } from '../types';
 import { getFinalApproverStep, isOfficialSealUnlocked } from '../utils/approval';
 import { sanitizePdfPathSegment } from '../utils/officialPdf';
 import { DOCUMENT_LANGUAGES, getDocumentContent, getDocumentLanguages } from '../utils/documentLanguages';
@@ -34,6 +34,7 @@ interface ShareDocViewerProps {
 
 export const ShareDocViewer: React.FC<ShareDocViewerProps> = ({ token, t, locale, onExit }) => {
   const [payload, setPayload] = useState<ShareLinkPayload | null>(null);
+  const [verification, setVerification] = useState<ShareVerificationPayload | null>(null);
   const [languageChoice, setLanguageChoice] = useState<{ token: string; locale: Locale; selected: Locale } | null>(null);
   const [requiresPasscode, setRequiresPasscode] = useState(false);
   const [passcode, setPasscode] = useState('');
@@ -55,8 +56,14 @@ export const ShareDocViewer: React.FC<ShareDocViewerProps> = ({ token, t, locale
       if (data.requiresPasscode) {
         setRequiresPasscode(true);
         setPayload(null);
+        setVerification(null);
+      } else if (data.verificationOnly) {
+        setVerification(data);
+        setPayload(null);
+        setRequiresPasscode(false);
       } else {
         setPayload(data);
+        setVerification(null);
         setUnlockedPasscode(code);
         setRequiresPasscode(false);
       }
@@ -216,6 +223,13 @@ export const ShareDocViewer: React.FC<ShareDocViewerProps> = ({ token, t, locale
               {t.share.unlockBtn}
             </button>
           </form>
+        ) : verification ? (
+          <section className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-6 space-y-3">
+            <h1 className="text-xl font-bold">{t.share.verificationOnlyHeading}</h1>
+            <p>{t.paper.docNumber}: {verification.docNumber}</p>
+            <p>{t.share.verificationStatus}: {verification.status}</p>
+            {verification.issuedAt && <p>{t.paper.issuedDate}: {verification.issuedAt.slice(0, 10)}</p>}
+          </section>
         ) : payload ? (
           (() => {
             const finalApprover = getFinalApproverStep(payload.approvalSteps);

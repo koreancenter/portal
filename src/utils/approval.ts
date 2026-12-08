@@ -110,7 +110,7 @@ export function applyApprovalDecision(input: ApprovalDecisionInput): ApprovalDec
     };
   }
 
-  const canAct = actorRole === 'admin' || active.approverId === actorId;
+  const canAct = actorRole === 'admin' || (actorRole === 'approver' && active.approverId === actorId);
   if (!canAct) {
     return {
       ok: false,

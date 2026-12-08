@@ -60,13 +60,8 @@ import {
   revertDocumentToVersion,
 } from './src/utils/docVersions';
 import {
-  MAX_OFFICIAL_PDF_BASE64_LENGTH,
-  MAX_OFFICIAL_PDF_BYTES,
-  buildOfficialPdfKey,
   buildOfficialTransmittalEmailHtml,
   extractOfficialPdfArchive,
-  isValidPdfBytes,
-  isValidSha256Hex,
   sanitizePdfPathSegment,
 } from './src/utils/officialPdf';
 import {
@@ -530,6 +525,18 @@ async function startServer(): Promise<void> {
       res.status(409).json({ error: 'Administrator account is already initialized.' });
       return;
     }
+    const setupSecret = process.env.ADMIN_BOOTSTRAP_SECRET?.trim();
+    if (!setupSecret) {
+      res.status(503).json({ error: 'Administrator setup is disabled until ADMIN_BOOTSTRAP_SECRET is configured.' });
+      return;
+    }
+    const supplied = typeof req.body?.setupSecret === 'string' ? req.body.setupSecret : '';
+    const expectedHash = crypto.createHash('sha256').update(setupSecret).digest();
+    const suppliedHash = crypto.createHash('sha256').update(supplied).digest();
+    if (!crypto.timingSafeEqual(expectedHash, suppliedHash)) {
+      res.status(403).json({ error: 'Invalid administrator setup secret.' });
+      return;
+    }
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (password.length < 8 || password.length > 128) {
       res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
@@ -679,8 +686,7 @@ async function startServer(): Promise<void> {
       const resendApiKey = process.env.RESEND_API_KEY?.trim();
       if (resendApiKey) {
         const mailFrom = process.env.MAIL_FROM?.trim() || 'KCN Secretariat <official@koreancenter.net>';
-        const requestOrigin = `${req.protocol}://${req.get('host')}`;
-        const appOrigin = resolveSafeAppOrigin(process.env.APP_URL, requestOrigin);
+        const appOrigin = resolveSafeAppOrigin(process.env.APP_URL);
         const resetUrl = `${appOrigin}/#/reset-password/${encodeURIComponent(rawToken)}`;
         const html = buildPasswordResetEmailHtml({
           fullName: member.fullName,
@@ -906,6 +912,17 @@ async function startServer(): Promise<void> {
     record.viewsCount += 1;
     saveStore(store);
 
+    if (extractVerificationToken(doc.dispatches, doc.verificationToken) === token) {
+      res.json({
+        token,
+        verificationOnly: true,
+        docNumber: doc.docNumber,
+        status: doc.status,
+        issuedAt: doc.issuedAt,
+        expiresAt: record.expiresAt,
+      });
+      return;
+    }
     const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
     res.json({
       token: record.token,
@@ -958,6 +975,10 @@ async function startServer(): Promise<void> {
     const doc = store.documents.find((d) => d.id === record.documentId);
     if (!doc) {
       res.status(404).json({ error: 'Document no longer exists.' });
+      return;
+    }
+    if (extractVerificationToken(doc.dispatches, doc.verificationToken) === token) {
+      res.status(403).json({ error: 'Verification links do not permit PDF downloads.' });
       return;
     }
     const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
@@ -1835,6 +1856,10 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
+    if (doc.status !== 'pending_approval') {
+      res.status(409).json({ error: 'Only documents awaiting approval can be approved or rejected.' });
+      return;
+    }
     const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
     const comment = typeof req.body?.comment === 'string' ? req.body.comment : '';
     const now = new Date().toISOString();
@@ -1989,9 +2014,8 @@ async function startServer(): Promise<void> {
       const target = String(req.body?.target || doc.recipientEmail || doc.recipientOrg || 'All Recipients').trim();
       const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
       const existingArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
-      let officialPdfKey = existingArchive.officialPdfKey;
-      let officialPdfSha256 = existingArchive.officialPdfSha256;
-      let attachmentBase64: string | undefined;
+      const officialPdfKey = existingArchive.officialPdfKey;
+      const officialPdfSha256 = existingArchive.officialPdfSha256;
       let deliveryMode: 'resend' | 'simulated' | undefined;
       let recordStatus: 'delivered' | 'delivered (simulated)' = 'delivered';
 
@@ -2002,54 +2026,12 @@ async function startServer(): Promise<void> {
         }
 
         const rawPdfBase64 = typeof req.body?.pdfBase64 === 'string' ? req.body.pdfBase64.trim() : '';
-        if (rawPdfBase64) {
-          if (rawPdfBase64.length > MAX_OFFICIAL_PDF_BASE64_LENGTH) {
-            res.status(413).json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' });
-            return;
-          }
-          const pdfBuf = Buffer.from(rawPdfBase64, 'base64');
-          if (pdfBuf.byteLength > MAX_OFFICIAL_PDF_BYTES) {
-            res.status(413).json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' });
-            return;
-          }
-          if (!isValidPdfBytes(pdfBuf)) {
-            res.status(400).json({ error: '올바른 PDF 형식의 파일만 보관 및 발송할 수 있습니다.' });
-            return;
-          }
-          const computedSha256 = crypto.createHash('sha256').update(pdfBuf).digest('hex');
-          const clientSha256 =
-            typeof req.body?.pdfSha256 === 'string' ? req.body.pdfSha256.trim().toLowerCase() : '';
-          if (clientSha256 && (!isValidSha256Hex(clientSha256) || clientSha256 !== computedSha256)) {
-            res.status(400).json({ error: 'PDF SHA-256 무결성 해시가 일치하지 않습니다.' });
-            return;
-          }
-
-          if (!officialPdfKey) {
-            const archiveKey = buildOfficialPdfKey(doc.id, doc.docNumber);
-            const resolvedPath = path.resolve(R2_DIR, archiveKey);
-            if (!resolvedPath.startsWith(R2_DIR + path.sep)) {
-              res.status(400).json({ error: 'Invalid archive storage key.' });
-              return;
-            }
-            ensureStorageDirs();
-            fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
-            fs.writeFileSync(resolvedPath, pdfBuf);
-            officialPdfKey = archiveKey;
-            officialPdfSha256 = computedSha256;
-          }
-          attachmentBase64 = rawPdfBase64;
+        if (rawPdfBase64 || officialPdfKey) {
+          res.status(503).json({ error: 'Sending client-supplied official PDFs is disabled until trusted PDF generation is available.' });
+          return;
         }
-
-        if (!attachmentBase64 && officialPdfKey) {
-          const resolvedPath = path.resolve(R2_DIR, officialPdfKey);
-          if (resolvedPath.startsWith(R2_DIR + path.sep) && fs.existsSync(resolvedPath)) {
-            attachmentBase64 = fs.readFileSync(resolvedPath).toString('base64');
-          }
-        }
-
         const verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
-        const requestOrigin = `${req.protocol}://${req.get('host')}`;
-        const appOrigin = resolveSafeAppOrigin(process.env.APP_URL, requestOrigin);
+        const appOrigin = resolveSafeAppOrigin(process.env.APP_URL);
         const verificationUrl = verificationToken
           ? `${appOrigin}/#/share/${encodeURIComponent(verificationToken)}`
           : undefined;
@@ -2079,9 +2061,6 @@ async function startServer(): Promise<void> {
               to: [target],
               subject: `[공문] ${doc.title} (${doc.docNumber})`,
               html: emailHtml,
-              ...(attachmentBase64
-                ? { attachments: [{ filename: safeFileName, content: attachmentBase64 }] }
-                : {}),
             }),
           });
           if (!resendRes.ok) {

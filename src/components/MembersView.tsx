@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
-import type { AuthUser, Jurisdiction, Member, MemberGroup, MemberRole } from '../types';
+import type { AuthUser, GroupMembership, GroupSettings, Jurisdiction, Member, MemberGroup, MemberRole } from '../types';
 import { filterMembers } from '../utils/memberSearch';
 import {
   evaluateMemberPrivacyCompliance,
@@ -28,6 +28,7 @@ interface MembersViewProps {
   currentUser: AuthUser;
   members: Member[];
   groups: MemberGroup[];
+  groupMemberships: GroupMembership[];
   maskPii: boolean;
   onToggleMaskPii: () => void;
   onCreateMember: (payload: {
@@ -48,8 +49,9 @@ interface MembersViewProps {
   onResetPassword: (memberId: string) => Promise<{ loginId: string; temporaryPassword: string } | null>;
   onAnonymizeMember: (memberId: string) => Promise<void>;
   onExportMemberJson: (member: Member) => void;
-  onSaveGroup: (payload: { code: string; name: string }) => Promise<void>;
+  onSaveGroup: (payload: GroupSettings) => Promise<void>;
   onDeleteGroup: (code: string) => Promise<void>;
+  onMembershipChange: () => Promise<void>;
 }
 
 export const MembersView: React.FC<MembersViewProps> = ({
@@ -57,6 +59,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   currentUser,
   members,
   groups,
+  groupMemberships,
   maskPii,
   onToggleMaskPii,
   onCreateMember,
@@ -65,6 +68,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   onExportMemberJson,
   onSaveGroup,
   onDeleteGroup,
+  onMembershipChange,
 }) => {
   const [query, setQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState('all');
@@ -90,7 +94,10 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const [consentCrossBorder, setConsentCrossBorder] = useState(true);
 
   const isAdmin = currentUser.role === 'admin';
-  const canManageMembers = isAdmin || currentUser.role === 'author';
+  const canManageMembers = isAdmin;
+  const managedGroups = isAdmin ? groups : groups.filter((group) =>
+    groupMemberships.some((membership) => membership.groupCode === group.code && membership.groupRole === 'group_admin'));
+  const canManageGroups = isAdmin || managedGroups.length > 0;
 
   // Keep selected group synchronized if groups are added, renamed, or deleted
   useEffect(() => {
@@ -192,11 +199,17 @@ export const MembersView: React.FC<MembersViewProps> = ({
     }
   };
 
-  const roleLabel = (r: MemberRole) => {
+  const roleLabel = (r: MemberRole, memberId: string) => {
     if (r === 'admin') return t.members.roleAdmin;
-    if (r === 'approver') return t.members.roleApprover;
-    if (r === 'author') return t.members.roleAuthor;
-    return t.members.roleMember;
+    if (memberId !== currentUser.id) return t.members.roleGroupScoped;
+    const labels = {
+      group_admin: t.members.groupRoleAdmin,
+      approver: t.members.groupRoleApprover,
+      author: t.members.groupRoleAuthor,
+      viewer: t.members.groupRoleViewer,
+    };
+    const ownRoles = groupMemberships.map((membership) => `${membership.groupCode}: ${labels[membership.groupRole]}`);
+    return ownRoles.length ? ownRoles.join(', ') : t.members.roleGroupScoped;
   };
 
   return (
@@ -221,7 +234,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
               {maskPii ? <Eye className="w-4 h-4" aria-hidden="true" /> : <EyeOff className="w-4 h-4" aria-hidden="true" />}
             </button>
 
-            {canManageMembers && (
+            {canManageGroups && (
               <button
                 type="button"
                 aria-label={t.members.manageGroups}
@@ -429,7 +442,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     </div>
                   </div>
                   <span className="shrink-0 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--kcn-text)]">
-                    {roleLabel(m.role)}
+                    {roleLabel(m.role, m.id)}
                   </span>
                 </div>
 
@@ -588,7 +601,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       </div>
                     </td>
                     <td className="py-4 px-5 text-sm font-medium whitespace-nowrap text-[var(--kcn-text)]">
-                      {roleLabel(m.role)}
+                      {roleLabel(m.role, m.id)}
                     </td>
                     <td className="py-4 px-5 text-[13px] whitespace-nowrap">
                       <div className={privacy.compliant ? 'text-[var(--kcn-ok)] font-medium' : 'text-[var(--kcn-warn)] font-medium'}>
@@ -869,13 +882,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
         </div>
       )}
       {/* Member Groups Management Modal */}
-      {showGroupsModal && canManageMembers && (
+      {showGroupsModal && canManageGroups && (
         <MemberGroupsModal
           t={t}
-          groups={groups}
+          groups={managedGroups}
           members={members}
+          isAdmin={isAdmin}
+          maskPii={maskPii}
           onSaveGroup={onSaveGroup}
           onDeleteGroup={onDeleteGroup}
+          onMembershipChange={onMembershipChange}
           onClose={() => setShowGroupsModal(false)}
         />
       )}

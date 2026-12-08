@@ -7,6 +7,7 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
+    "test": "node --import tsx --test src/utils/*.test.ts src/lib/*.test.ts src/components/*.test.ts src/components/*.test.tsx functions/api/*.test.ts migrations/*.test.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

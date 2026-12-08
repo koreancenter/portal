@@ -14,6 +14,7 @@ import type {
   AnnouncementInput,
   AuthUser,
   DocumentTemplate,
+  GroupMembership,
   Member,
   MemberGroup,
   MemberRole,
@@ -22,12 +23,14 @@ import type {
   UserNotification,
 } from '../types';
 import { getDocumentStatusLabel } from '../utils/docLabels';
+import { canMutateDocument } from '../utils/groupPermissions';
 import { AnnouncementsPanel } from './AnnouncementsPanel';
 import type { WorkspaceTab } from './WorkspaceSidebar';
 
 interface OverviewViewProps {
   t: TranslationDict;
   currentUser: AuthUser;
+  groupMemberships: GroupMembership[];
   members: Member[];
   documents: OfficialDocument[];
   templates: DocumentTemplate[];
@@ -65,6 +68,7 @@ function getNextPendingStep(doc: OfficialDocument) {
 export const OverviewView: React.FC<OverviewViewProps> = ({
   t,
   currentUser,
+  groupMemberships,
   members,
   documents,
   templates,
@@ -82,7 +86,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenChangePassword,
   onNavigate,
 }) => {
-  const role = currentUser.role;
+  const role: MemberRole = currentUser.role === 'admin' ? 'admin' :
+    groupMemberships.some((membership) => membership.groupRole === 'author' || membership.groupRole === 'group_admin')
+      ? 'author' : groupMemberships.some((membership) => membership.groupRole === 'approver') ? 'approver' : 'member';
   const [notificationError, setNotificationError] = useState('');
   const markNotificationRead = async (notificationId: string) => {
     setNotificationError('');
@@ -151,9 +157,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     () =>
       pendingDocs.filter((doc) => {
         const nextStep = getNextPendingStep(doc);
-        return nextStep?.approverId === currentUser.id;
+        return nextStep?.approverId === currentUser.id && groupMemberships.some(
+          (membership) => membership.groupCode === doc.branchCode && membership.groupRole === 'approver'
+        );
       }),
-    [pendingDocs, currentUser.id]
+    [pendingDocs, currentUser.id, groupMemberships]
   );
 
   const approvedOrSentDocs = useMemo(
@@ -193,12 +201,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   );
 
   const authorActionQueue = useMemo(() => {
-    return [...myRejected, ...myDrafts].sort((a, b) => {
+    return [...myRejected, ...myDrafts].filter((doc) => canMutateDocument(currentUser, groupMemberships, doc)).sort((a, b) => {
       if (a.status === 'rejected' && b.status !== 'rejected') return -1;
       if (b.status === 'rejected' && a.status !== 'rejected') return 1;
       return b.updatedAt.localeCompare(a.updatedAt);
     });
-  }, [myRejected, myDrafts]);
+  }, [myRejected, myDrafts, currentUser, groupMemberships]);
 
   // Member computations
   const inboundDocs = useMemo(
@@ -330,15 +338,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               >
                 <FileText className="w-4 h-4" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                aria-label={t.overview.openComposer}
-                title={t.overview.openComposer}
-                onClick={() => onNavigate('composer')}
-                className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
-              >
-                <PenTool className="w-4 h-4" aria-hidden="true" />
-              </button>
             </>
           )}
 
@@ -391,6 +390,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       <AnnouncementsPanel
         t={t}
         currentUser={currentUser}
+        groupMemberships={groupMemberships}
         groups={groups}
         announcements={announcements}
         onSave={onSaveAnnouncement}

@@ -14,6 +14,7 @@ import type {
   Announcement,
   AnnouncementInput,
   AuthUser,
+  GroupMembership,
   MemberGroup,
 } from '../types';
 import { sanitizeDocumentHtml } from '../utils/sanitize';
@@ -22,6 +23,7 @@ import { TiptapWordProcessor } from './TiptapWordProcessor';
 interface AnnouncementsPanelProps {
   t: TranslationDict;
   currentUser: AuthUser;
+  groupMemberships: GroupMembership[];
   groups: MemberGroup[];
   announcements: Announcement[];
   onSave: (input: AnnouncementInput & { id?: string }) => Promise<Announcement>;
@@ -123,6 +125,7 @@ function initialEditor(announcement?: Announcement): EditorState {
 export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
   t,
   currentUser,
+  groupMemberships,
   groups,
   announcements,
   onSave,
@@ -133,7 +136,8 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const canCreate = currentUser.id === 'admin-root' || currentUser.role === 'author';
+  const canModify = currentUser.role === 'admin' || groupMemberships.some((membership) => membership.groupRole !== 'viewer');
+  const canCreate = currentUser.id === 'admin-root' || (currentUser.role === 'author' && canModify);
 
   const openEditor = (announcement?: Announcement) => {
     setError('');
@@ -281,7 +285,7 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                       <span className="text-xs text-[var(--kcn-text-muted)]">
                         {t.announcements.author}: {announcement.authorName} ({announcement.authorLoginId})
                       </span>
-                      {announcement.canManage && (
+                      {announcement.canManage && canModify && (
                         <div className="flex items-center gap-2">
                           <button
                             type="button"

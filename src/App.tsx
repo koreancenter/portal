@@ -54,6 +54,7 @@ import {
 } from './i18n/translations';
 import { apiClient, hasAuthToken, setAuthToken } from './lib/apiClient';
 import { localDb } from './lib/localDb';
+import { canMutateDocument, canWriteGroup } from './utils/groupPermissions';
 import type {
   Announcement,
   AnnouncementInput,
@@ -63,6 +64,8 @@ import type {
   DesignSectionPreset,
   DocumentDesign,
   DocumentTemplate,
+  GroupMembership,
+  GroupSettings,
   Jurisdiction,
   Locale,
   Member,
@@ -111,6 +114,7 @@ export default function App() {
   const [groups, setGroups] = useState<MemberGroup[]>(() =>
     DEFAULT_MEMBER_GROUPS.map((g) => ({ ...g }))
   );
+  const [groupMemberships, setGroupMemberships] = useState<GroupMembership[]>([]);
   const [documents, setDocuments] = useState<OfficialDocument[]>([]);
   const [templates, setTemplates] = useState<DocumentTemplate[]>([]);
   const [designLibrary, setDesignLibrary] = useState<DesignLibrary>(() => ({
@@ -201,6 +205,7 @@ export default function App() {
     const clearUserData = localDb.clearActiveUserData();
     localDb.setUserScope(null);
     setUser(null);
+    setGroupMemberships([]);
     setNotifications([]);
     setAnnouncements([]);
     setShowChangePasswordModal(false);
@@ -282,6 +287,7 @@ export default function App() {
     try {
       const data = await apiClient.getBootstrapData();
       setMembers(data.members);
+      setGroupMemberships(data.groupMemberships ?? []);
       const nextGroups =
         Array.isArray(data.groups) && data.groups.length > 0
           ? data.groups
@@ -407,7 +413,7 @@ export default function App() {
     syncFromServer();
   };
 
-  const handleSaveGroup = async (payload: { code: string; name: string }) => {
+  const handleSaveGroup = async (payload: GroupSettings) => {
     const res = await apiClient.saveGroup(payload);
     setGroups(res.groups);
     await localDb.saveGroups(res.groups);
@@ -512,7 +518,7 @@ export default function App() {
   const handleDispatch = async (
     docId: string,
     payload:
-      | { channel: 'email'; target: string; pdfBase64?: string; pdfSha256?: string }
+      | { channel: 'email'; target: string }
       | { channel: 'portal'; target: string }
       | { channel: 'share_link'; passcode?: string; expireDays: number; disableDownload: boolean }
   ) => {
@@ -660,7 +666,7 @@ export default function App() {
     );
   }
 
-  const canCompose = user.role !== 'member';
+  const canCompose = groups.some((group) => canWriteGroup(user, groupMemberships, group.code));
 
   const navItems: WorkspaceNavItem[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
@@ -746,6 +752,7 @@ export default function App() {
               <OverviewView
                 t={t}
                 currentUser={user}
+                groupMemberships={groupMemberships}
                 members={members}
                 documents={documents}
                 templates={templates}
@@ -762,7 +769,7 @@ export default function App() {
                   setActiveTab('documents');
                 }}
                 onEditDocument={(doc) => {
-                  if (!canCompose) return;
+                  if (!canMutateDocument(user, groupMemberships, doc)) return;
                   setEditingDoc(doc);
                   setComposerTemplate(null);
                   setComposerInitialDesign(null);
@@ -786,6 +793,7 @@ export default function App() {
                 currentUser={user}
                 members={members}
                 groups={groups}
+                groupMemberships={groupMemberships}
                 maskPii={maskPii}
                 onToggleMaskPii={handleToggleMaskPii}
                 onCreateMember={handleCreateMember}
@@ -794,6 +802,7 @@ export default function App() {
                 onExportMemberJson={handleExportMemberJson}
                 onSaveGroup={handleSaveGroup}
                 onDeleteGroup={handleDeleteGroup}
+                onMembershipChange={syncFromServer}
               />
             )}
 
@@ -802,12 +811,13 @@ export default function App() {
                 t={t}
                 locale={locale}
                 currentUser={user}
+                groupMemberships={groupMemberships}
                 documents={documents}
                 members={members}
                 selectedDocId={selectedDocId}
                 onSelectDoc={setSelectedDocId}
                 onEditInComposer={(doc) => {
-                  if (!canCompose) return;
+                  if (!canMutateDocument(user, groupMemberships, doc)) return;
                   setEditingDoc(doc);
                   setComposerTemplate(null);
                   setActiveTab('composer');
@@ -856,7 +866,7 @@ export default function App() {
                 t={t}
                 currentUser={user}
                 members={members}
-                groups={groups}
+                groups={groups.filter((group) => canWriteGroup(user, groupMemberships, group.code))}
                 existingDocuments={documents}
                 templates={templates}
                 designLibrary={designLibrary}

@@ -2,24 +2,12 @@ import type { ApprovalStep, AuthUser, Member, OfficialDocument } from '../types'
 
 const FALLBACK_APP_ORIGIN = 'https://portal.koreancenter.net';
 
-function isAllowedAppHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === 'koreancenter.net' ||
-    host.endsWith('.koreancenter.net') ||
-    host.endsWith('.pages.dev') ||
-    host.endsWith('.run.app')
-  );
-}
-
 /**
  * Resolves a trusted origin for outbound emails (password reset & document verification links).
- * Rejects spoofed Host headers by allowing only configured APP_URL or verified portal hostnames.
+ * Never derives security-sensitive links from request-controlled host headers.
  */
-export function resolveSafeAppOrigin(configuredUrl?: string | null, candidateOrigin?: string | null): string {
-  const tryParseOrigin = (raw: string | undefined | null, enforceHostAllowlist: boolean): string | null => {
+export function resolveSafeAppOrigin(configuredUrl?: string | null): string {
+  const tryParseOrigin = (raw: string | undefined | null): string | null => {
     if (!raw || typeof raw !== 'string') return null;
     const trimmed = raw.trim();
     if (!trimmed) return null;
@@ -27,7 +15,6 @@ export function resolveSafeAppOrigin(configuredUrl?: string | null, candidateOri
       const parsed = new URL(trimmed);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
       if (parsed.username || parsed.password) return null;
-      if (enforceHostAllowlist && !isAllowedAppHostname(parsed.hostname)) return null;
       return parsed.origin;
     } catch {
       return null;
@@ -35,8 +22,7 @@ export function resolveSafeAppOrigin(configuredUrl?: string | null, candidateOri
   };
 
   return (
-    tryParseOrigin(configuredUrl, false) ||
-    tryParseOrigin(candidateOrigin, true) ||
+    tryParseOrigin(configuredUrl) ||
     FALLBACK_APP_ORIGIN
   );
 }

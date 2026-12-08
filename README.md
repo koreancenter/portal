@@ -22,6 +22,11 @@ The local production server compresses static HTML, JavaScript, and other
 compressible assets when supported by the client. API responses are excluded.
 Cloudflare deployments use their own edge compression.
 
+Set `APP_URL` to the canonical public portal URL. Password-reset and document
+verification emails use that configured origin, or the default
+`https://portal.koreancenter.net` when it is absent or invalid; they never use
+the request's Host header.
+
 ## Multilingual documents
 
 Authors can select publication languages, choose a default language, and edit each
@@ -31,6 +36,13 @@ Language choices and text are included in autosave and version history. Viewers
 prefer their interface language when available and can switch between saved
 languages. Archived PDFs are not replaced; newly rendered PDFs use the default
 document language.
+
+Email dispatch rejects client-supplied PDFs and previously archived PDFs until
+trusted server-side generation is available. For documents without an archived
+PDF, the email UI sends a transmittal without an attachment. Delivery is only
+simulated if the mail service is not configured.
+Public verification links show document verification metadata only; they do not
+grant access to document content or PDFs.
 
 Automatic drafting is a **mock in local development only** and does not
 translate text. Its `[MOCK-...]` output must be manually replaced or reviewed.
@@ -43,6 +55,10 @@ for safe display.
 The API requires a stable `SESSION_SECRET` across deployments and isolates. Configure it as a Pages secret before deploying:
 
 `npx wrangler pages secret put SESSION_SECRET --project-name portal`
+
+Provision `ADMIN_PASSCODE` as a secret, or configure a random
+`ADMIN_BOOTSTRAP_SECRET` and enter it during first-run administrator setup.
+Without either, public administrator initialization is disabled.
 
 Apply database migrations to the configured D1 database before deploying schema-dependent API changes:
 
@@ -62,3 +78,26 @@ announcements, organization/group audience targeting, scheduling, pinning, and
 per-user read state. Only official document authors and the root super
 administrator can post announcements; only the author and root administrator can
 edit or delete one.
+
+Apply `0013_group_roles_and_visibility.sql` and
+`0014_attachment_ownership.sql` before deploying the current Cloudflare API.
+Migration 0013 imports legacy groups and assigns each existing member a role in
+their former group. Super administrators can manage groups and visibility;
+group administrators can manage non-administrator memberships in their own
+groups. Directory visibility is the union of a member's group visibility rules;
+contact details outside managed groups are masked.
+Group administrators must also have document access to edit restricted documents.
+The group-management UI exposes visibility settings to super administrators and
+membership roles to super administrators and the relevant group administrators.
+
+Attachments are bound to one document. Migration 0014 backfills keys referenced
+by exactly one document; keys referenced by multiple documents are quarantined
+and cannot be downloaded or saved until an administrator reviews and resolves
+their ownership. A single historical reference does not prove who originally
+uploaded the object, so review sensitive legacy attachments before relying on
+the backfill. The local `server.ts` backend does not yet enforce these new rules.
+The group-management and scoped-approver UI requires the Cloudflare API; the
+local backend does not provide its membership and approver endpoints yet.
+
+Run `npm test` for the automated tests and `npm run lint` for the TypeScript
+check.

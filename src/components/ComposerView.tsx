@@ -102,12 +102,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   onCreateNewDocument,
   onOpenSavedDocument,
 }) => {
-  const approvableMembers = useMemo(
-    () => members.filter((m) => m.status === 'active' && (m.role === 'approver' || m.role === 'admin')),
-    [members]
-  );
-
-  const initialBranch = editingDocument?.branchCode || currentUser.branchCode || 'HQ';
+  const initialBranch = editingDocument?.branchCode ||
+    (groups.some((group) => group.code === currentUser.branchCode) ? currentUser.branchCode : groups[0]?.code) || 'HQ';
   const defaultAutoNumber = useMemo(
     () =>
       editingDocument?.docNumber ||
@@ -121,6 +117,25 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   const [docId, setDocId] = useState<string | undefined>(editingDocument?.id);
   const [branchCode, setBranchCode] = useState(initialBranch);
+  const [approvableMembers, setApprovableMembers] = useState<{ id: string; fullName: string }[]>([]);
+  const [approversLoading, setApproversLoading] = useState(true);
+  const [approversError, setApproversError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setApproversLoading(true);
+    setApproversError('');
+    setApprovableMembers([]);
+    apiClient.listGroupApprovers(branchCode).then(({ approvers }) => {
+      if (!active) return;
+      setApprovableMembers(approvers);
+      setSelectedApproverIds((current) => current.filter((id) => approvers.some((approver) => approver.id === id)));
+    }).catch((err) => {
+      if (active) setApproversError(err instanceof Error ? err.message : t.composer.approversLoadError);
+    }).finally(() => {
+      if (active) setApproversLoading(false);
+    });
+    return () => { active = false; };
+  }, [branchCode, t.composer.approversLoadError]);
   const [docNumber, setDocNumber] = useState(defaultAutoNumber);
   const [category, setCategory] = useState(editingDocument?.category || initialTemplate?.category || '협조요청');
   const [securityLevel, setSecurityLevel] = useState<SecurityLevel>(
@@ -209,7 +224,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     if (editingDocument?.approvalSteps?.length) {
       return editingDocument.approvalSteps.map((s) => s.approverId);
     }
-    return approvableMembers.slice(0, 2).map((m) => m.id);
+    return [];
   });
 
   const [mode, setMode] = useState<'write' | 'preview'>('write');
@@ -459,9 +474,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   };
 
   const previewApprovalSteps: ApprovalStep[] = useMemo(() => {
-    if (editingDocument?.approvalSteps?.length) return editingDocument.approvalSteps;
     return selectedApproverIds.map((id, idx) => {
-      const m = members.find((mem) => mem.id === id);
+      const m = approvableMembers.find((mem) => mem.id === id);
       return {
         order: idx + 1,
         roleLabel: idx === selectedApproverIds.length - 1 ? '결재' : '검토',
@@ -470,7 +484,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         status: 'pending',
       };
     });
-  }, [editingDocument, selectedApproverIds, members]);
+  }, [approvableMembers, selectedApproverIds]);
 
   const handleAutoNumber = (nextBranch?: string) => {
     const targetBranch = nextBranch || branchCode;
@@ -564,6 +578,10 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     setFeedback('');
     if (DOCUMENT_LANGUAGES.some((lang) => translations[lang] && !translations[lang]!.title.trim())) {
       setError(t.paper.titleRequired);
+      return;
+    }
+    if (approversLoading || approversError) {
+      setError(approversError || t.common.loading);
       return;
     }
     if (submitForApproval && previewApprovalSteps.length === 0) {
@@ -1193,6 +1211,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 {t.composer.approversLabel}
               </div>
               <div className="space-y-1.5">
+                {approversLoading && <p role="status">{t.common.loading}</p>}
+                {approversError && <p role="alert" className="text-[var(--kcn-danger)]">{approversError}</p>}
                 {approvableMembers.map((m) => (
                   <label
                     key={m.id}
@@ -1206,11 +1226,11 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                         className="w-3.5 h-3.5 rounded accent-[var(--kcn-accent)] cursor-pointer shrink-0"
                       />
                       <span className="truncate">
-                        {m.fullName} ({m.title || m.branchCode})
+                        {m.fullName}
                       </span>
                     </span>
                     <span className="font-mono text-[11px] text-[var(--kcn-text-subtle)] shrink-0">
-                      {m.branchCode}
+                      {branchCode}
                     </span>
                   </label>
                 ))}
