@@ -90,6 +90,46 @@ export type AnnouncementInput = Pick<
   | 'expiresAt'
 >;
 
+export type ScheduleEventScope = 'org' | 'group';
+
+export interface ScheduleDocumentReference {
+  id: string;
+  docNumber: string;
+  title: string;
+  status: DocumentStatus;
+  branchCode: string;
+}
+
+export interface ScheduleEvent {
+  id: string;
+  title: string;
+  description: string;
+  isAllDay: boolean;
+  startAt: string;
+  endAt: string;
+  timezone: string;
+  scope: ScheduleEventScope;
+  groupIds: string[];
+  documents: ScheduleDocumentReference[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleEventInput {
+  title: string;
+  description?: string;
+  isAllDay?: boolean;
+  startAt: string;
+  endAt: string;
+  timezone?: string;
+  scope?: ScheduleEventScope;
+  groupIds?: string[];
+  documentIds?: string[];
+}
+
+export type ScheduleEventUpdateInput = Partial<ScheduleEventInput>;
+
 export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
 export type DocumentDirection = 'outbound' | 'inbound';
 export type DocumentStatus =
@@ -354,6 +394,9 @@ export interface PrivacyAuditEntry {
     | 'announcement_created'
     | 'announcement_updated'
     | 'announcement_deleted'
+    | 'schedule_event_created'
+    | 'schedule_event_updated'
+    | 'schedule_event_deleted'
     | 'design_updated';
   targetId: string;
   detail: string;

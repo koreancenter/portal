@@ -44,6 +44,14 @@ This document defines mandatory UI design patterns, component standards, and cod
 import { Button, Modal, Input, Select, Badge, PageHeader, SectionCard } from '@/components/ui';
 ```
 
+### Button Hierarchy and PageHeader Actions
+
+- **Primary calls to action** (Add Member, New Announcement, New Document, Create Event) must use `<Button variant="primary">` with an icon and a visible, clearly localized text label. Never use an icon-only primary button.
+- **Secondary or section actions** (Group Management, Edit, Export) use `<Button variant="secondary">` with an icon and text. Icon-only controls are allowed only in dense toolbars or tables where space is constrained, and must include localized `aria-label` and `title` text.
+- **Utility toggles** (PII mask/unmask, refresh) use `secondary` or `ghost` buttons at the same size as other actions in the header.
+- **Destructive actions** (Delete) use `<Button variant="danger">` with an icon and visible text.
+- Every button in `PageHeader` actions must use the same size (`md`) and align vertically. The actions container must wrap with `flex items-center gap-2 flex-wrap` so longer English and Indonesian labels remain usable on narrow screens.
+
 ## 2. Design Tokens — Use CSS Custom Properties
 
 All colors, spacing, and visual properties **must use `--kcn-*` CSS variables** defined in `src/index.css`:

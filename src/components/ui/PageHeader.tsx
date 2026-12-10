@@ -13,7 +13,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   subtitle,
   actions,
 }) => (
-  <div className="flex items-center justify-between gap-3 sm:gap-4 border-b border-(--kcn-border) pb-4">
+  <div className="flex flex-col gap-3 border-b border-(--kcn-border) pb-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
     <div className="min-w-0">
       <div className="flex items-center gap-2">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)] truncate">
@@ -27,7 +27,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         </p>
       )}
     </div>
-    {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+    {actions && <div className="flex items-center gap-2 flex-wrap sm:justify-end">{actions}</div>}
   </div>
 );
 

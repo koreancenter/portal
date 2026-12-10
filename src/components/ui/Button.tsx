@@ -23,9 +23,9 @@ const variantClasses: Record<ButtonVariant, string> = {
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
-  sm: 'px-3 py-1.5 text-sm font-medium rounded-md gap-2',
-  md: 'px-3.5 py-2 text-sm font-medium rounded-md gap-2',
-  lg: 'px-5 py-2.5 text-base font-medium rounded-lg gap-2',
+  sm: 'px-3 py-1.5 text-sm font-medium rounded-md',
+  md: 'px-3.5 py-2 text-sm font-medium rounded-md',
+  lg: 'px-5 py-2.5 text-base font-medium rounded-lg',
 };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -45,7 +45,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       <button
         ref={ref}
         disabled={disabled || loading}
-        className={`inline-flex items-center justify-center font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--kcn-accent)] ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
+        className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--kcn-accent)] ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
         {...props}
       >
         {loading && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}

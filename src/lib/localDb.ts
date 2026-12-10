@@ -6,13 +6,21 @@ import type {
   MemberGroup,
   OfficialDocument,
   PrivacyAuditEntry,
+  ScheduleEvent,
   ThemeId,
 } from '../types';
 import type { ComposerAutosaveDraft } from '../utils/autosave';
 
 const DB_NAME = 'kcn_portal_local_v2';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 let activeUserId: string | null = null;
+
+interface CachedScheduleEvent {
+  id: string;
+  rangeKey: string;
+  kind: 'range' | 'event';
+  event?: ScheduleEvent;
+}
 
 export interface LocalPreferences {
   id: 'prefs';
@@ -59,6 +67,17 @@ function openDb(preferences = false): Promise<IDBDatabase | null> {
       }
       if (!db.objectStoreNames.contains('designLibrary')) {
         db.createObjectStore('designLibrary', { keyPath: 'id' });
+      }
+      if (!preferences) {
+        if (!db.objectStoreNames.contains('schedule_events')) {
+          const store = db.createObjectStore('schedule_events', { keyPath: 'id' });
+          store.createIndex('rangeKey', 'rangeKey', { unique: false });
+        } else {
+          const store = req.transaction?.objectStore('schedule_events');
+          if (store && !store.indexNames.contains('rangeKey')) {
+            store.createIndex('rangeKey', 'rangeKey', { unique: false });
+          }
+        }
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -277,5 +296,62 @@ export const localDb = {
   },
   async saveDesignLibrary(library: DesignLibrary): Promise<void> {
     await putOne('designLibrary', { id: 'library', library });
+  },
+  async getScheduleEvents(rangeKey: string): Promise<ScheduleEvent[] | null> {
+    const db = await openDb();
+    if (!db) return null;
+    try {
+      return await new Promise<ScheduleEvent[] | null>((resolve, reject) => {
+        const tx = db.transaction('schedule_events', 'readonly');
+        const request = tx.objectStore('schedule_events').index('rangeKey').getAll(rangeKey);
+        let cached: ScheduleEvent[] | null = null;
+        request.onsuccess = () => {
+          const records = request.result as CachedScheduleEvent[];
+          if (records.some((record) => record.kind === 'range')) {
+            cached = records
+              .filter(
+                (record): record is CachedScheduleEvent & { event: ScheduleEvent } =>
+                  record.kind === 'event' && record.event !== undefined
+              )
+              .map((record) => record.event);
+          }
+        };
+        request.onerror = () => reject(request.error);
+        tx.oncomplete = () => resolve(cached);
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  },
+  async saveScheduleEvents(rangeKey: string, events: ScheduleEvent[]): Promise<void> {
+    const db = await openDb();
+    if (!db) return;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('schedule_events', 'readwrite');
+        const store = tx.objectStore('schedule_events');
+        const request = store.index('rangeKey').getAll(rangeKey);
+        request.onsuccess = () => {
+          for (const record of request.result as CachedScheduleEvent[]) {
+            store.delete(record.id);
+          }
+          store.put({ id: `range:${rangeKey}`, rangeKey, kind: 'range' } satisfies CachedScheduleEvent);
+          for (const event of events) {
+            store.put({
+              id: `event:${rangeKey}:${encodeURIComponent(event.id)}`,
+              rangeKey,
+              kind: 'event',
+              event,
+            } satisfies CachedScheduleEvent);
+          }
+        };
+        request.onerror = () => reject(request.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
   },
 };

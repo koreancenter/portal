@@ -35,6 +35,9 @@ import type {
   MemberStatus,
   OfficialDocument,
   PrivacyAuditEntry,
+  ScheduleDocumentReference,
+  ScheduleEvent,
+  ScheduleEventScope,
   SecurityLevel,
   UserNotification,
 } from '../../src/types';
@@ -272,6 +275,18 @@ function json(data: unknown, status = 200): Response {
       'Permissions-Policy': 'camera=(), geolocation=()',
     },
   });
+}
+
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  let value: unknown;
+  try {
+    value = await request.json();
+  } catch {
+    return null;
+  }
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
 function safeParseJson<T>(raw: unknown, fallback: T): T {
@@ -567,6 +582,185 @@ function canMutateDocument(doc: OfficialDocument, user: AuthUser, roles: GroupRo
   const role = roles.get(doc.branchCode);
   return canAccessDocument(doc, user) &&
     (role === 'group_admin' || (role === 'author' && doc.createdBy === user.loginId));
+}
+
+interface NormalizedScheduleEventInput {
+  title: string;
+  description: string;
+  isAllDay: boolean;
+  startAt: string;
+  endAt: string;
+  timezone: string;
+  scope: ScheduleEventScope;
+  groupIds: string[];
+  documentIds: string[];
+}
+
+interface ScheduleRange {
+  fromInstant: string;
+  toInstant: string;
+  fromDate: string;
+  toDate: string;
+}
+
+function isValidScheduleDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function isValidScheduleTimestamp(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value;
+}
+
+function parseScheduleRange(from: string | null, to: string | null): ScheduleRange | null {
+  if (!from || !to) return null;
+  const parseBound = (value: string, isEnd: boolean) => {
+    if (isValidScheduleDate(value)) {
+      return {
+        instant: `${value}T${isEnd ? '23:59:59.999' : '00:00:00.000'}Z`,
+        date: value,
+      };
+    }
+    if (!isValidScheduleTimestamp(value)) return null;
+    return { instant: value, date: value.slice(0, 10) };
+  };
+  const start = parseBound(from, false);
+  const end = parseBound(to, true);
+  if (!start || !end || Date.parse(start.instant) > Date.parse(end.instant)) return null;
+  return {
+    fromInstant: start.instant,
+    toInstant: end.instant,
+    fromDate: start.date,
+    toDate: end.date,
+  };
+}
+
+async function validateScheduleEventInput(
+  db: D1Database,
+  body: Record<string, unknown>,
+  user: AuthUser,
+  groupRoles: GroupRoles,
+  validateDocuments = true
+): Promise<{ input?: NormalizedScheduleEventInput; error?: string; status?: number }> {
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  if (!title || title.length > 160) {
+    return { error: 'Schedule event title must contain between 1 and 160 characters.' };
+  }
+  if (body.description !== undefined && body.description !== null && typeof body.description !== 'string') {
+    return { error: 'Schedule event description must be text.' };
+  }
+  const description = typeof body.description === 'string' ? body.description.trim() : '';
+  if (description.length > 10_000) {
+    return { error: 'Schedule event description must be at most 10,000 characters.' };
+  }
+  if (body.isAllDay !== undefined && typeof body.isAllDay !== 'boolean') {
+    return { error: 'Schedule event all-day setting must be a boolean.' };
+  }
+  const isAllDay = body.isAllDay === true;
+  const startAt = typeof body.startAt === 'string' ? body.startAt : '';
+  const endAt = typeof body.endAt === 'string' ? body.endAt : '';
+  const validDateValues = isAllDay
+    ? isValidScheduleDate(startAt) && isValidScheduleDate(endAt)
+    : isValidScheduleTimestamp(startAt) && isValidScheduleTimestamp(endAt);
+  if (!validDateValues) {
+    return {
+      error: isAllDay
+        ? 'All-day events require valid YYYY-MM-DD start and end dates.'
+        : 'Timed events require UTC ISO start and end timestamps.',
+    };
+  }
+  if (isAllDay ? endAt < startAt : Date.parse(endAt) <= Date.parse(startAt)) {
+    return { error: 'Schedule event end must be later than its start.' };
+  }
+
+  const timezone = typeof body.timezone === 'string' ? body.timezone.trim() : 'Asia/Seoul';
+  if (!timezone || timezone.length > 100) return { error: 'Schedule event timezone is invalid.' };
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+  } catch {
+    return { error: 'Schedule event timezone must be a valid IANA timezone.' };
+  }
+
+  const scope = body.scope === undefined ? 'org' : body.scope;
+  if (scope !== 'org' && scope !== 'group') {
+    return { error: 'Schedule event scope must be org or group.' };
+  }
+  const readIds = (value: unknown, field: string): { ids?: string[]; error?: string } => {
+    if (value === undefined) return { ids: [] };
+    if (!Array.isArray(value) || value.length > 100 || value.some((item) => typeof item !== 'string')) {
+      return { error: `${field} must be an array of at most 100 IDs.` };
+    }
+    const ids = Array.from(new Set(value.map((item) => item.trim()).filter(Boolean)));
+    if (ids.length > 100) return { error: `${field} must contain at most 100 unique IDs.` };
+    return { ids };
+  };
+  const rawGroupIds = readIds(body.groupIds, 'groupIds');
+  if (!rawGroupIds.ids) return { error: rawGroupIds.error };
+  const groupIds = rawGroupIds.ids.map((id) => id.toUpperCase());
+  const rawDocumentIds = readIds(body.documentIds, 'documentIds');
+  if (!rawDocumentIds.ids) return { error: rawDocumentIds.error };
+  const documentIds = rawDocumentIds.ids;
+
+  if (scope === 'org' && groupIds.length > 0) {
+    return { error: 'Organization-wide events cannot be linked to specific groups.' };
+  }
+  if (scope === 'group' && groupIds.length === 0) {
+    return { error: 'Select at least one group for a group event.' };
+  }
+  const availableGroups = new Set((await loadMemberGroups(db)).map((group) => group.code));
+  if (groupIds.some((groupId) => !availableGroups.has(groupId))) {
+    return { error: 'One or more schedule event groups are invalid.' };
+  }
+  if (
+    user.role !== 'admin' &&
+    (scope !== 'group' || groupIds.some((groupId) => !canWriteGroup(user, groupRoles, groupId)))
+  ) {
+    return { error: 'You do not have permission to manage schedule events for this scope.' , status: 403 };
+  }
+
+  if (validateDocuments && documentIds.length > 0) {
+    const placeholders = documentIds.map(() => '?').join(', ');
+    const result = await db
+      .prepare(`SELECT * FROM official_documents WHERE id IN (${placeholders})`)
+      .bind(...documentIds)
+      .all<Record<string, unknown>>();
+    if (result.results.length !== documentIds.length) {
+      return { error: 'One or more linked documents are unavailable.' };
+    }
+    if (result.results.some((row) => !canAccessDocument(rowToDocument(row), user))) {
+      return { error: 'You do not have access to one or more linked documents.', status: 403 };
+    }
+  }
+
+  return {
+    input: {
+      title,
+      description,
+      isAllDay,
+      startAt,
+      endAt,
+      timezone,
+      scope,
+      groupIds,
+      documentIds,
+    },
+  };
+}
+
+function canManageScheduleEvent(
+  user: AuthUser,
+  groupRoles: GroupRoles,
+  event: { createdBy: string; scope: ScheduleEventScope; groupIds: string[] }
+): boolean {
+  if (user.role === 'admin') return true;
+  if (event.scope !== 'group' || event.groupIds.length === 0) return false;
+  return event.groupIds.every((groupId) => {
+    const role = groupRoles.get(groupId);
+    return role === 'group_admin' || (role === 'author' && event.createdBy === user.loginId);
+  });
 }
 
 async function sanitizeRecipientMemberIds(
@@ -1073,6 +1267,113 @@ async function loadAllDocumentsScoped(db: D1Database, user: AuthUser): Promise<O
   return docsRes.results
     .map((r) => rowToDocument(r, versionsByDoc.get(String(r.id)) || []))
     .filter((doc) => canAccessDocument(doc, user));
+}
+
+function scheduleEventsCte(
+  user: AuthUser,
+  range?: ScheduleRange,
+  eventId?: string
+): { sql: string; bindings: unknown[] } {
+  const conditions = ['1 = 1'];
+  const bindings: unknown[] = [];
+  if (range) {
+    conditions.push(
+      `((e.is_all_day = 0 AND e.start_at <= ? AND e.end_at >= ?)
+        OR (e.is_all_day = 1 AND e.start_at <= ? AND e.end_at >= ?))`
+    );
+    bindings.push(range.toInstant, range.fromInstant, range.toDate, range.fromDate);
+  }
+  if (eventId) {
+    conditions.push('e.id = ?');
+    bindings.push(eventId);
+  }
+  if (user.role !== 'admin') {
+    conditions.push(
+      `(e.scope = 'org' OR EXISTS (
+        SELECT 1
+        FROM schedule_event_groups AS eg
+        JOIN group_memberships AS gm ON gm.group_code = eg.group_id
+        WHERE eg.event_id = e.id AND gm.member_id = ?
+      ))`
+    );
+    bindings.push(user.id);
+  }
+  return {
+    sql: `WITH visible_events AS (
+      SELECT e.* FROM schedule_events AS e WHERE ${conditions.join(' AND ')}
+    )`,
+    bindings,
+  };
+}
+
+async function loadScheduleEvents(
+  db: D1Database,
+  user: AuthUser,
+  range?: ScheduleRange,
+  eventId?: string
+): Promise<ScheduleEvent[]> {
+  const query = scheduleEventsCte(user, range, eventId);
+  const [eventResult, groupResult, documentResult] = await Promise.all([
+    db.prepare(`${query.sql} SELECT * FROM visible_events ORDER BY start_at, end_at, title`)
+      .bind(...query.bindings)
+      .all<Record<string, unknown>>(),
+    db.prepare(`${query.sql}
+      SELECT eg.event_id, eg.group_id
+      FROM schedule_event_groups AS eg
+      JOIN visible_events AS e ON e.id = eg.event_id
+      ORDER BY eg.group_id`)
+      .bind(...query.bindings)
+      .all<{ event_id: string; group_id: string }>(),
+    db.prepare(`${query.sql}
+      SELECT ed.event_id, d.*
+      FROM schedule_event_documents AS ed
+      JOIN visible_events AS e ON e.id = ed.event_id
+      JOIN official_documents AS d ON d.id = ed.document_id`)
+      .bind(...query.bindings)
+      .all<Record<string, unknown>>(),
+  ]);
+  if (eventResult.results.length === 0) return [];
+
+  const groupIdsByEvent = new Map<string, string[]>();
+  for (const row of groupResult.results) {
+    const groups = groupIdsByEvent.get(row.event_id) ?? [];
+    groups.push(row.group_id);
+    groupIdsByEvent.set(row.event_id, groups);
+  }
+
+  const documentsByEvent = new Map<string, ScheduleDocumentReference[]>();
+  for (const row of documentResult.results) {
+    const document = rowToDocument(row);
+    if (!canAccessDocument(document, user)) continue;
+    const references = documentsByEvent.get(String(row.event_id)) ?? [];
+    references.push({
+      id: document.id,
+      docNumber: document.docNumber,
+      title: document.title,
+      status: document.status,
+      branchCode: document.branchCode,
+    });
+    documentsByEvent.set(String(row.event_id), references);
+  }
+
+  return eventResult.results.map((row) => {
+    const id = String(row.id);
+    return {
+      id,
+      title: String(row.title),
+      description: String(row.description ?? ''),
+      isAllDay: Number(row.is_all_day) === 1,
+      startAt: String(row.start_at),
+      endAt: String(row.end_at),
+      timezone: String(row.timezone),
+      scope: String(row.scope) as ScheduleEventScope,
+      groupIds: groupIdsByEvent.get(id) ?? [],
+      documents: documentsByEvent.get(id) ?? [],
+      createdBy: String(row.created_by),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  });
 }
 
 async function loadScopedAuditLogs(db: D1Database, user: AuthUser): Promise<PrivacyAuditEntry[]> {
@@ -1772,6 +2073,196 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       .bind(new Date().toISOString(), notificationReadMatch[1], user.id)
       .run();
     if (!result.meta?.changes) return json({ error: 'Notification not found or already read.' }, 404);
+    return json({ ok: true });
+  }
+
+  if (path === '/api/schedule' && method === 'GET') {
+    const range = parseScheduleRange(url.searchParams.get('from'), url.searchParams.get('to'));
+    if (!range) {
+      return json({ error: 'Schedule range requires valid from and to dates or UTC timestamps.' }, 400);
+    }
+    return json({ events: await loadScheduleEvents(db, user, range) });
+  }
+
+  if (path === '/api/schedule' && method === 'POST') {
+    const body = await readJsonObject(request);
+    if (!body) return json({ error: 'Schedule event payload must be a JSON object.' }, 400);
+    const validated = await validateScheduleEventInput(db, body, user, groupRoles);
+    if (!validated.input) return json({ error: validated.error }, validated.status ?? 400);
+
+    const input = validated.input;
+    const now = new Date().toISOString();
+    const id = `evt-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(5)))}`;
+    const statements = [
+      db.prepare(
+        `INSERT INTO schedule_events (
+          id, title, description, is_all_day, start_at, end_at, timezone, scope,
+          created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        id,
+        input.title,
+        input.description || null,
+        input.isAllDay ? 1 : 0,
+        input.startAt,
+        input.endAt,
+        input.timezone,
+        input.scope,
+        user.loginId,
+        now,
+        now
+      ),
+      ...input.groupIds.map((groupId) =>
+        db.prepare('INSERT INTO schedule_event_groups (event_id, group_id) VALUES (?, ?)')
+          .bind(id, groupId)
+      ),
+      ...input.documentIds.map((documentId) =>
+        db.prepare('INSERT INTO schedule_event_documents (event_id, document_id) VALUES (?, ?)')
+          .bind(id, documentId)
+      ),
+    ];
+    await db.batch(statements);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'schedule_event_created',
+      targetId: id,
+      detail: `Created ${input.scope} schedule event "${input.title}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    const event = (await loadScheduleEvents(db, user, undefined, id))[0];
+    if (!event) return json({ error: 'Created schedule event could not be loaded.' }, 500);
+    return json({ event }, 201);
+  }
+
+  const scheduleEventMatch = /^\/api\/schedule\/([A-Za-z0-9_-]+)$/.exec(path);
+  if (scheduleEventMatch && method === 'PATCH') {
+    const id = scheduleEventMatch[1];
+    const existing = await db
+      .prepare('SELECT * FROM schedule_events WHERE id = ?')
+      .bind(id)
+      .first<Record<string, unknown>>();
+    if (!existing) return json({ error: 'Schedule event not found.' }, 404);
+    const [existingGroups, existingDocuments] = await Promise.all([
+      db.prepare('SELECT group_id FROM schedule_event_groups WHERE event_id = ?')
+        .bind(id)
+        .all<{ group_id: string }>(),
+      db.prepare('SELECT document_id FROM schedule_event_documents WHERE event_id = ?')
+        .bind(id)
+        .all<{ document_id: string }>(),
+    ]);
+    const existingScope = existing.scope === 'group' ? 'group' : 'org';
+    const existingGroupIds = existingGroups.results.map((row) => row.group_id);
+    if (!canManageScheduleEvent(user, groupRoles, {
+      createdBy: String(existing.created_by),
+      scope: existingScope,
+      groupIds: existingGroupIds,
+    })) {
+      return json({ error: 'You do not have permission to manage this schedule event.' }, 403);
+    }
+
+    const body = await readJsonObject(request);
+    if (!body) return json({ error: 'Schedule event patch must be a JSON object.' }, 400);
+    const has = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
+    const nextScope = has('scope') ? body.scope : existingScope;
+    const mergedBody: Record<string, unknown> = {
+      title: has('title') ? body.title : existing.title,
+      description: has('description') ? body.description : existing.description,
+      isAllDay: has('isAllDay') ? body.isAllDay : Number(existing.is_all_day) === 1,
+      startAt: has('startAt') ? body.startAt : existing.start_at,
+      endAt: has('endAt') ? body.endAt : existing.end_at,
+      timezone: has('timezone') ? body.timezone : existing.timezone,
+      scope: nextScope,
+      groupIds: has('groupIds')
+        ? body.groupIds
+        : nextScope === 'org'
+          ? []
+          : existingGroupIds,
+      documentIds: has('documentIds')
+        ? body.documentIds
+        : existingDocuments.results.map((row) => row.document_id),
+    };
+    const validated = await validateScheduleEventInput(
+      db,
+      mergedBody,
+      user,
+      groupRoles,
+      has('documentIds')
+    );
+    if (!validated.input) return json({ error: validated.error }, validated.status ?? 400);
+
+    const input = validated.input;
+    const updatedAt = new Date().toISOString();
+    const statements = [
+      db.prepare(
+        `UPDATE schedule_events
+         SET title = ?, description = ?, is_all_day = ?, start_at = ?, end_at = ?,
+             timezone = ?, scope = ?, updated_at = ?
+         WHERE id = ?`
+      ).bind(
+        input.title,
+        input.description || null,
+        input.isAllDay ? 1 : 0,
+        input.startAt,
+        input.endAt,
+        input.timezone,
+        input.scope,
+        updatedAt,
+        id
+      ),
+      db.prepare('DELETE FROM schedule_event_groups WHERE event_id = ?').bind(id),
+      db.prepare('DELETE FROM schedule_event_documents WHERE event_id = ?').bind(id),
+      ...input.groupIds.map((groupId) =>
+        db.prepare('INSERT INTO schedule_event_groups (event_id, group_id) VALUES (?, ?)')
+          .bind(id, groupId)
+      ),
+      ...input.documentIds.map((documentId) =>
+        db.prepare('INSERT INTO schedule_event_documents (event_id, document_id) VALUES (?, ?)')
+          .bind(id, documentId)
+      ),
+    ];
+    await db.batch(statements);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'schedule_event_updated',
+      targetId: id,
+      detail: `Updated ${input.scope} schedule event "${input.title}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    const event = (await loadScheduleEvents(db, user, undefined, id))[0];
+    if (!event) return json({ error: 'Updated schedule event could not be loaded.' }, 500);
+    return json({ event });
+  }
+
+  if (scheduleEventMatch && method === 'DELETE') {
+    const id = scheduleEventMatch[1];
+    const existing = await db
+      .prepare('SELECT id, title, scope, created_by FROM schedule_events WHERE id = ?')
+      .bind(id)
+      .first<{ id: string; title: string; scope: string; created_by: string }>();
+    if (!existing) return json({ error: 'Schedule event not found.' }, 404);
+    const groupResult = await db
+      .prepare('SELECT group_id FROM schedule_event_groups WHERE event_id = ?')
+      .bind(id)
+      .all<{ group_id: string }>();
+    if (!canManageScheduleEvent(user, groupRoles, {
+      createdBy: existing.created_by,
+      scope: existing.scope === 'group' ? 'group' : 'org',
+      groupIds: groupResult.results.map((row) => row.group_id),
+    })) {
+      return json({ error: 'You do not have permission to delete this schedule event.' }, 403);
+    }
+    await db.batch([
+      db.prepare('DELETE FROM schedule_event_groups WHERE event_id = ?').bind(id),
+      db.prepare('DELETE FROM schedule_event_documents WHERE event_id = ?').bind(id),
+      db.prepare('DELETE FROM schedule_events WHERE id = ?').bind(id),
+    ]);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'schedule_event_deleted',
+      targetId: id,
+      detail: `Deleted ${existing.scope} schedule event "${existing.title}"`,
+      jurisdiction: 'GLOBAL',
+    });
     return json({ ok: true });
   }
 

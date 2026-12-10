@@ -22,6 +22,7 @@ import {
   maskPhone,
 } from '../utils/privacy';
 import { MemberGroupsModal } from './MemberGroupsModal';
+import { Button, PageHeader } from './ui';
 
 interface MembersViewProps {
   t: TranslationDict;
@@ -214,54 +215,46 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
   return (
     <div className="space-y-5 sm:space-y-7">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4">
-        <div className="min-w-0">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)] truncate">
-            {t.members.title}
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5">
-            <button
+      <PageHeader
+        title={t.members.title}
+        actions={
+          <>
+            <Button
               type="button"
+              variant="secondary"
+              size="md"
               aria-label={maskPii ? t.members.unmaskPii : t.members.maskPii}
               title={maskPii ? t.members.unmaskPii : t.members.maskPii}
               onClick={onToggleMaskPii}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
             >
               {maskPii ? <Eye className="w-4 h-4" aria-hidden="true" /> : <EyeOff className="w-4 h-4" aria-hidden="true" />}
-            </button>
-
+              {maskPii ? t.members.unmaskPii : t.members.maskPii}
+            </Button>
             {canManageGroups && (
-              <button
+              <Button
                 type="button"
-                aria-label={t.members.manageGroups}
-                title={t.members.manageGroups}
+                variant="secondary"
+                size="md"
                 onClick={() => setShowGroupsModal(true)}
-                className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
               >
                 <FolderCog className="w-4 h-4" aria-hidden="true" />
-              </button>
+                {t.members.manageGroups}
+              </Button>
             )}
-          </div>
-
-          {canManageMembers && (
-            <div className="inline-flex items-center rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent)] p-0.5">
-              <button
+            {canManageMembers && (
+              <Button
                 type="button"
-                aria-label={t.members.addMember}
-                title={t.members.addMember}
+                variant="primary"
+                size="md"
                 onClick={() => setShowCreateModal(true)}
-                className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
+                {t.members.addMember}
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {/* One-time Issued Credentials Notice */}
       {issuedCreds && (

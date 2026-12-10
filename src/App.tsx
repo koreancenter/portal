@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  CalendarDays,
   FileText,
   LayoutDashboard,
   Menu,
@@ -46,6 +47,9 @@ const OverviewView = lazyWithRetry(() =>
 );
 const SettingsView = lazyWithRetry(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const ScheduleView = lazyWithRetry(() =>
+  import('./components/ScheduleView').then((m) => ({ default: m.ScheduleView }))
 );
 const ShareDocViewer = lazyWithRetry(() =>
   import('./components/ShareDocViewer').then((m) => ({ default: m.ShareDocViewer }))
@@ -723,6 +727,7 @@ export default function App() {
 
   const navItems: WorkspaceNavItem[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+    { id: 'schedule', label: t.nav.schedule, icon: <CalendarDays className="w-[18px] h-[18px]" /> },
     { id: 'announcements', label: t.announcements.title, icon: <Bell className="w-[18px] h-[18px]" /> },
     { id: 'members', label: t.nav.members, icon: <Users className="w-[18px] h-[18px]" /> },
     { id: 'documents', label: t.nav.documents, icon: <FileText className="w-[18px] h-[18px]" /> },
@@ -851,6 +856,17 @@ export default function App() {
                 onSave={handleSaveAnnouncement}
                 onDelete={handleDeleteAnnouncement}
                 onMarkRead={handleMarkAnnouncementRead}
+              />
+            )}
+
+            {activeTab === 'schedule' && (
+              <ScheduleView
+                t={t}
+                locale={locale}
+                currentUser={user}
+                groups={groups}
+                groupMemberships={groupMemberships}
+                documents={documents}
               />
             )}
 
