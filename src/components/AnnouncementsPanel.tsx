@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Bell,
   ChevronDown,
   ChevronUp,
   Edit3,
@@ -18,6 +17,7 @@ import type {
   MemberGroup,
 } from '../types';
 import { sanitizeDocumentHtml } from '../utils/sanitize';
+import { Badge, Button, PageHeader, SectionCard } from './ui';
 import { TiptapWordProcessor } from './TiptapWordProcessor';
 
 interface AnnouncementsPanelProps {
@@ -183,36 +183,31 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
   };
 
   return (
-    <section className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] overflow-hidden">
-      <div className="flex items-center justify-between gap-3 border-b border-[var(--kcn-border)] px-4 py-3 sm:px-5">
-        <div className="flex items-center gap-2.5">
-          <Bell className="h-4 w-4 text-[var(--kcn-accent)]" aria-hidden="true" />
-          <h2 className="font-bold text-[var(--kcn-text)]">{t.announcements.title}</h2>
-          <span className="rounded-full bg-[var(--kcn-accent-soft)] px-2 py-0.5 text-xs font-mono text-[var(--kcn-accent)]">
+    <div className="space-y-5 sm:space-y-7">
+      <PageHeader
+        title={t.announcements.title}
+        badge={
+          <Badge variant="accent">
             {announcements.filter((item) => item.status === 'published' && !item.readAt).length}
-          </span>
-        </div>
-        {canCreate && (
-          <button
-            type="button"
-            onClick={() => openEditor()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--kcn-accent)] px-3 py-2 text-xs font-semibold text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)]"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          </Badge>
+        }
+        actions={canCreate && (
+          <Button type="button" variant="primary" onClick={() => openEditor()}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
             {t.announcements.new}
-          </button>
+          </Button>
         )}
-      </div>
+      />
 
-      {error && !editor && (
-        <p role="alert" className="px-5 pt-3 text-sm text-[var(--kcn-danger)]">{error}</p>
-      )}
+      <SectionCard>
+        {error && !editor && (
+          <p role="alert" className="p-4 text-sm text-[var(--kcn-danger)]">{error}</p>
+        )}
 
-      {announcements.length === 0 ? (
-        <p className="p-5 text-sm text-[var(--kcn-text-muted)]">{t.announcements.empty}</p>
-      ) : (
-        <div className="divide-y divide-[var(--kcn-border)]">
-          {announcements.map((announcement) => {
+        {announcements.length === 0 ? (
+          <p className="p-5 text-sm text-[var(--kcn-text-muted)]">{t.announcements.empty}</p>
+        ) : (
+          announcements.map((announcement) => {
             const expanded = expandedId === announcement.id;
             const priorityClass =
               announcement.priority === 'urgent'
@@ -276,12 +271,12 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                   </button>
                 </div>
                 {expanded && (
-                  <div className="border-t border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-4 py-4 sm:px-5">
+                  <div className="bg-[var(--kcn-bg)] px-4 py-3 sm:px-5">
                     <div
-                      className="tiptap-editor-content text-sm leading-6 text-[var(--kcn-text)]"
+                      className="tiptap-editor-content !min-h-0 text-sm leading-6 text-[var(--kcn-text)]"
                       dangerouslySetInnerHTML={{ __html: sanitizeDocumentHtml(announcement.bodyHtml) }}
                     />
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--kcn-border)] pt-3">
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--kcn-border)] pt-2">
                       <span className="text-xs text-[var(--kcn-text-muted)]">
                         {t.announcements.author}: {announcement.authorName} ({announcement.authorLoginId})
                       </span>
@@ -310,9 +305,9 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                 )}
               </article>
             );
-          })}
-        </div>
-      )}
+          })
+        )}
+      </SectionCard>
 
       {editor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6">
@@ -453,6 +448,6 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
           </div>
         </div>
       )}
-    </section>
+    </div>
   );
 };
