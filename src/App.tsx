@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   FileText,
   LayoutDashboard,
   Menu,
@@ -27,6 +28,9 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
 
 const ComposerView = lazyWithRetry(() =>
   import('./components/ComposerView').then((m) => ({ default: m.ComposerView }))
+);
+const AnnouncementsPanel = lazyWithRetry(() =>
+  import('./components/AnnouncementsPanel').then((m) => ({ default: m.AnnouncementsPanel }))
 );
 const DesignStudioView = lazyWithRetry(() =>
   import('./components/DesignStudioView').then((m) => ({ default: m.DesignStudioView }))
@@ -719,6 +723,7 @@ export default function App() {
 
   const navItems: WorkspaceNavItem[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+    { id: 'announcements', label: t.announcements.title, icon: <Bell className="w-[18px] h-[18px]" /> },
     { id: 'members', label: t.nav.members, icon: <Users className="w-[18px] h-[18px]" /> },
     { id: 'documents', label: t.nav.documents, icon: <FileText className="w-[18px] h-[18px]" /> },
     ...(canCompose
@@ -811,11 +816,6 @@ export default function App() {
                 auditLogs={auditLogs}
                 notifications={notifications}
                 onMarkNotificationRead={handleMarkNotificationRead}
-                onSaveAnnouncement={handleSaveAnnouncement}
-                onDeleteAnnouncement={handleDeleteAnnouncement}
-                onMarkAnnouncementRead={handleMarkAnnouncementRead}
-                announcements={announcements}
-                groups={groups}
                 onOpenDocument={(docId) => {
                   setSelectedDocId(docId);
                   setActiveTab('documents');
@@ -838,6 +838,19 @@ export default function App() {
                 }}
                 onOpenChangePassword={() => setShowChangePasswordModal(true)}
                 onNavigate={(tab) => handleSelectTab(tab)}
+              />
+            )}
+
+            {activeTab === 'announcements' && (
+              <AnnouncementsPanel
+                t={t}
+                currentUser={user}
+                groupMemberships={groupMemberships}
+                groups={groups}
+                announcements={announcements}
+                onSave={handleSaveAnnouncement}
+                onDelete={handleDeleteAnnouncement}
+                onMarkRead={handleMarkAnnouncementRead}
               />
             )}
 
