@@ -12,31 +12,31 @@ const THEME_PALETTES: Record<
     bg: '#141922',
     mid: '#2b374b',
     accent: '#7cc0fa',
-    ring: '#4a5b75',
+    ring: '#3a4659',
   },
   spring: {
     bg: '#faf8f6',
     mid: '#ebd7dc',
     accent: '#9c3d5b',
-    ring: '#cbb8b4',
+    ring: '#e1d5d1',
   },
   summer: {
     bg: '#f4f7f6',
     mid: '#cce3de',
     accent: '#196458',
-    ring: '#acc6c1',
+    ring: '#d0dfdb',
   },
   autumn: {
     bg: '#faf7f2',
     mid: '#e9d4bc',
     accent: '#9c3f1c',
-    ring: '#c9b79f',
+    ring: '#dfd3c3',
   },
   winter: {
     bg: '#f6f8fb',
     mid: '#cedbe9',
     accent: '#254878',
-    ring: '#b4c4d6',
+    ring: '#d3dde8',
   },
 };
 
@@ -61,7 +61,7 @@ export const ThemePalettePicker: React.FC<ThemePalettePickerProps> = ({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className={`flex items-center justify-between gap-1 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] p-1 ${
+      className={`flex items-center justify-between gap-1 ${
         compact ? '' : 'w-full'
       }`}
     >
