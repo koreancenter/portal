@@ -17,6 +17,7 @@ import type {
   AuthUser,
   DocumentDirection,
   DocumentStatus,
+  GroupMembership,
   Locale,
   Member,
   OfficialDocument,
@@ -33,6 +34,7 @@ import { getDocumentStatusLabel, getSecurityLevelLabel } from '../utils/docLabel
 import { collectAvailableTags, filterDocuments } from '../utils/docNumber';
 import { DOCUMENT_LANGUAGES, getDocumentContent, getDocumentLanguages } from '../utils/documentLanguages';
 import { sanitizePdfPathSegment } from '../utils/officialPdf';
+import { canMutateDocument } from '../utils/groupPermissions';
 import {
   downloadPdfBlob,
   downloadPdfFromBase64,
@@ -50,6 +52,7 @@ interface DocumentsViewProps {
   t: TranslationDict;
   locale: Locale;
   currentUser: AuthUser;
+  groupMemberships: GroupMembership[];
   members: Member[];
   documents: OfficialDocument[];
   selectedDocId: string | null;
@@ -59,7 +62,7 @@ interface DocumentsViewProps {
   onDispatch: (
     docId: string,
     payload:
-      | { channel: 'email'; target: string; pdfBase64?: string; pdfSha256?: string }
+      | { channel: 'email'; target: string }
       | { channel: 'portal'; target: string }
       | { channel: 'share_link'; passcode?: string; expireDays: number; disableDownload: boolean }
   ) => Promise<DispatchActionResult>;
@@ -75,6 +78,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   t,
   locale,
   currentUser,
+  groupMemberships,
   members,
   documents,
   selectedDocId,
@@ -150,7 +154,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     [captureOfficialPdf]
   );
 
-  const canWriteDocs = currentUser.role !== 'member';
+  const canWriteDocs = currentUser.role === 'admin' || groupMemberships.some(
+    (membership) => membership.groupRole === 'author' || membership.groupRole === 'group_admin'
+  );
 
   const availableTags = useMemo(() => collectAvailableTags(documents), [documents]);
 
@@ -169,7 +175,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const activeDoc =
     documents.find((d) => d.id === selectedDocId) ?? filtered[0] ?? null;
 
-  const visibleIds = useMemo(() => filtered.map((d) => d.id), [filtered]);
+  const visibleIds = useMemo(() => filtered.filter((doc) => canMutateDocument(currentUser, groupMemberships, doc)).map((d) => d.id),
+    [filtered, currentUser, groupMemberships]);
   const selectedVisibleCount = useMemo(
     () => visibleIds.filter((id) => selectedIds.includes(id)).length,
     [visibleIds, selectedIds]
@@ -278,7 +285,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const activeApprovalStep = activeDoc ? getActiveApprovalStep(activeDoc.approvalSteps) : null;
   const canActApproval =
     Boolean(activeApprovalStep) &&
-    (currentUser.role === 'admin' || activeApprovalStep?.approverId === currentUser.id);
+    (currentUser.role === 'admin' || (activeApprovalStep?.approverId === currentUser.id &&
+      groupMemberships.some((membership) => membership.groupCode === activeDoc?.branchCode && membership.groupRole === 'approver')));
 
   const handleApproval = async (
     decision: 'approved' | 'rejected',
@@ -442,7 +450,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   >
                     <Archive className="w-4 h-4" aria-hidden="true" />
                   </button>
-                  <button
+                  {currentUser.role === 'admin' && <button
                     type="button"
                     disabled={busy}
                     aria-label={t.documents.bulkDeleteBtn}
@@ -451,7 +459,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[var(--kcn-danger)]/60 bg-[var(--kcn-surface)] text-[var(--kcn-danger)] hover:border-[var(--kcn-danger)] hover:bg-[var(--kcn-danger)]/10 disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
-                  </button>
+                  </button>}
                 </div>
               )}
             </div>
@@ -475,7 +483,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                         : 'hover:bg-[var(--kcn-surface-alt)]'
                     }`}
                   >
-                    {canWriteDocs && (
+                    {canMutateDocument(currentUser, groupMemberships, doc) && (
                       <input
                         type="checkbox"
                         aria-label={`Select ${doc.docNumber}`}
@@ -612,7 +620,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   >
                     <History className="w-4 h-4" aria-hidden="true" />
                   </button>
-                  {canWriteDocs && (
+                  {canMutateDocument(currentUser, groupMemberships, activeDoc) && (
                     <button
                       type="button"
                       disabled={!isDocumentEditable(activeDoc.status)}
@@ -695,7 +703,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                         >
                           {t.documents.versionBackToCurrent}
                         </button>
-                        {canWriteDocs && isDocumentEditable(activeDoc.status) && (
+                        {canMutateDocument(currentUser, groupMemberships, activeDoc) && isDocumentEditable(activeDoc.status) && (
                           <button
                             type="button"
                             disabled={busy}
@@ -770,10 +778,10 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     <DocumentDispatchPanel
                       t={t}
                       document={activeDoc}
-                      canMutate={canWriteDocs}
+                      canMutate={canMutateDocument(currentUser, groupMemberships, activeDoc)}
+                      canAttach={canMutateDocument(currentUser, groupMemberships, activeDoc) && isDocumentEditable(activeDoc.status)}
                       busy={busy}
                       onSetBusy={setBusy}
-                      onCaptureOfficialPdf={() => captureOfficialPdf(activeDoc)}
                       onDispatch={onDispatch}
                       onUploadAttachment={onUploadAttachment}
                       onOpenSharePreview={onOpenSharePreview}
@@ -784,6 +792,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                       t={t}
                       document={activeDoc}
                       currentUser={currentUser}
+                      groupMemberships={groupMemberships}
                       members={members}
                       onDocumentAccessChanged={onDocumentUpdated}
                       onRefreshNotifications={onRefreshNotifications}
@@ -796,7 +805,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     t={t}
                     document={activeDoc}
                     selectedVersionId={previewVersionId}
-                    canRevert={canWriteDocs && isDocumentEditable(activeDoc.status)}
+                    canRevert={canMutateDocument(currentUser, groupMemberships, activeDoc) && isDocumentEditable(activeDoc.status)}
                     busy={busy}
                     onSelectVersion={(verId) => {
                       setPreviewVersionId(verId);

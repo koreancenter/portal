@@ -1,310 +1,335 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
-import type { Member, MemberGroup } from '../types';
+import { apiClient } from '../lib/apiClient';
+import type { GroupMembership, GroupRole, GroupSettings, GroupVisibilityMode, Member, MemberGroup } from '../types';
+import { maskName } from '../utils/privacy';
+import { Badge, Button, Input, Modal, Select } from './ui';
 
 interface MemberGroupsModalProps {
   t: TranslationDict;
   groups: MemberGroup[];
   members: Member[];
-  onSaveGroup: (payload: { code: string; name: string }) => Promise<void>;
+  isAdmin: boolean;
+  maskPii: boolean;
+  onSaveGroup: (payload: GroupSettings) => Promise<void>;
   onDeleteGroup: (code: string) => Promise<void>;
+  onMembershipChange: () => Promise<void>;
   onClose: () => void;
 }
 
+function VisibilityFields({ t, members, maskPii, mode, selected, onModeChange, onSelectedChange, prefix }: {
+  t: TranslationDict;
+  members: Member[];
+  maskPii: boolean;
+  mode: GroupVisibilityMode;
+  selected: string[];
+  onModeChange: (mode: GroupVisibilityMode) => void;
+  onSelectedChange: (ids: string[]) => void;
+  prefix: string;
+}) {
+  return (
+    <div className="space-y-2">
+      <Select
+        id={`${prefix}-visibility`}
+        label={t.members.groupVisibility}
+        value={mode}
+        onChange={(e) => onModeChange(e.target.value as GroupVisibilityMode)}
+        options={[
+          { value: 'own_group', label: t.members.groupVisibilityOwn },
+          { value: 'all', label: t.members.groupVisibilityAll },
+          { value: 'custom', label: t.members.groupVisibilityCustom },
+        ]}
+      />
+      {mode === 'custom' && (
+        <fieldset className="max-h-36 overflow-y-auto rounded-lg border border-[var(--kcn-border)] p-2">
+          <legend className="text-xs font-semibold">{t.members.groupVisibleMembers}</legend>
+          {members.map((member) => (
+            <label key={member.id} className="flex items-center gap-2 py-1 text-sm">
+              <input type="checkbox" checked={selected.includes(member.id)}
+                disabled={!selected.includes(member.id) && selected.length >= 200}
+                onChange={(e) => onSelectedChange(e.target.checked
+                  ? [...selected, member.id] : selected.filter((id) => id !== member.id))} />
+              <span>{maskPii ? maskName(member.fullName) : member.fullName} ({member.loginId})</span>
+            </label>
+          ))}
+          <p className="text-xs text-[var(--kcn-text-muted)]">{t.members.groupVisibleLimit}</p>
+        </fieldset>
+      )}
+    </div>
+  );
+}
+
 export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
-  t,
-  groups,
-  members,
-  onSaveGroup,
-  onDeleteGroup,
-  onClose,
+  t, groups, members, isAdmin, maskPii, onSaveGroup, onDeleteGroup, onMembershipChange, onClose,
 }) => {
+  const [selectedCode, setSelectedCode] = useState(groups[0]?.code ?? '');
+  const [settings, setSettings] = useState<GroupSettings | null>(null);
+  const [memberships, setMemberships] = useState<Omit<GroupMembership, 'groupCode'>[]>([]);
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
-  const [editingCode, setEditingCode] = useState<string | null>(null);
-  const [editingName, setEditingName] = useState('');
+  const [newMode, setNewMode] = useState<GroupVisibilityMode>('own_group');
+  const [newVisibleIds, setNewVisibleIds] = useState<string[]>([]);
+  const [memberId, setMemberId] = useState('');
+  const [newRole, setNewRole] = useState<GroupRole>('viewer');
+  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
-
-  const activeCountByGroup = (code: string) =>
-    members.filter((m) => m.status !== 'anonymized' && m.branchCode === code).length;
-
-  const handleAddGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    const normalizedCode = newCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
-    const trimmedName = newName.trim().slice(0, 40);
-    if (!/^[A-Z0-9_-]{2,10}$/.test(normalizedCode)) {
-      setError('그룹 코드는 영문 대문자/숫자 2~10자로 입력해 주세요.');
-      return;
+    if (!selectedCode || !groups.some((group) => group.code === selectedCode)) {
+      setSelectedCode(groups[0]?.code ?? '');
     }
-    if (!trimmedName) {
-      setError('그룹명을 입력해 주세요.');
-      return;
+  }, [groups, selectedCode]);
+
+  useEffect(() => {
+    if (!selectedCode) return;
+    let active = true;
+    setSettings(null);
+    setMemberships([]);
+    setLoaded(false);
+    setError('');
+    setLoading(true);
+    Promise.all([
+      apiClient.listGroupMemberships(selectedCode),
+      isAdmin ? apiClient.getGroupSettings(selectedCode) : Promise.resolve(null),
+    ]).then(([membershipResult, settingsResult]) => {
+      if (!active) return;
+      setMemberships(membershipResult.members);
+      setSettings(settingsResult?.group ?? null);
+      setLoaded(true);
+    }).catch((err) => {
+      if (active) setError(err instanceof Error ? err.message : t.members.groupLoadError);
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [selectedCode, isAdmin, t.members.groupLoadError]);
+
+  const roleLabel = (role: GroupRole) => ({
+    group_admin: t.members.groupRoleAdmin,
+    approver: t.members.groupRoleApprover,
+    author: t.members.groupRoleAuthor,
+    viewer: t.members.groupRoleViewer,
+  })[role];
+  const availableRoles: GroupRole[] = isAdmin
+    ? ['group_admin', 'approver', 'author', 'viewer'] : ['approver', 'author', 'viewer'];
+
+  const saveGroup = async (group: GroupSettings) => {
+    if (!/^[A-Z0-9_-]{2,10}$/.test(group.code)) {
+      setError(t.members.groupCodeInvalid);
+      return false;
+    }
+    if (!group.name.trim()) {
+      setError(t.members.groupNameRequired);
+      return false;
     }
     setBusy(true);
+    setError('');
     try {
-      await onSaveGroup({ code: normalizedCode, name: trimmedName });
-      setNewCode('');
-      setNewName('');
+      await onSaveGroup({ ...group, name: group.name.trim() });
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save group');
+      setError(err instanceof Error ? err.message : t.members.groupSaveError);
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSaveRename = async (code: string) => {
-    setError('');
-    const trimmedName = editingName.trim().slice(0, 40);
-    if (!trimmedName) {
-      setError('그룹명을 입력해 주세요.');
-      return;
-    }
+  const changeMembership = async (id: string, role: GroupRole | null) => {
     setBusy(true);
+    setError('');
     try {
-      await onSaveGroup({ code, name: trimmedName });
-      setEditingCode(null);
-      setEditingName('');
+      if (role) await apiClient.setGroupMembership(selectedCode, id, role);
+      else await apiClient.removeGroupMembership(selectedCode, id);
+      const result = await apiClient.listGroupMemberships(selectedCode);
+      setMemberships(result.members);
+      setMemberId('');
+      await onMembershipChange();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to rename group');
+      setError(err instanceof Error ? err.message : t.members.groupMembershipError);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleDelete = async (code: string) => {
-    setError('');
-    setBusy(true);
-    try {
-      await onDeleteGroup(code);
-      if (editingCode === code) {
-        setEditingCode(null);
-        setEditingName('');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete group');
-    } finally {
-      setBusy(false);
-    }
+  const availableMembers = members.filter((member) =>
+    member.status === 'active' && !memberships.some((membership) => membership.memberId === member.id) &&
+    (isAdmin || member.role !== 'admin'));
+  const memberName = (member: Member) => maskPii ? maskName(member.fullName) : member.fullName;
+  const closeModal = () => {
+    if (!busy) onClose();
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t.members.groupModalTitle}
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
-    >
-      <div className="w-full max-w-lg h-[min(560px,86vh)] flex flex-col overflow-hidden rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] text-[var(--kcn-text)] shadow-2xl">
-        {/* Header */}
-        <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[var(--kcn-border)] px-5 sm:px-6 py-4">
-          <div className="min-w-0">
-            <h2 className="text-xl font-bold tracking-tight">{t.members.groupModalTitle}</h2>
-          </div>
-          <button
-            type="button"
-            disabled={busy}
-            aria-label={t.common.close}
-            title={t.common.close}
-            onClick={onClose}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] cursor-pointer shrink-0"
-          >
-            <X className="w-5 h-5" aria-hidden="true" />
-          </button>
+    <Modal
+      isOpen
+      size="xl"
+      title={t.members.groupModalTitle}
+      titleId="member-groups-modal-title"
+      closeLabel={t.common.close}
+      closeDisabled={busy}
+      onClose={closeModal}
+      onBackdropClick={false}
+      overlayClassName="!z-[60]"
+      backdropClassName="!bg-black/70"
+      className="!max-w-2xl !max-h-[86vh] text-[var(--kcn-text)]"
+      footer={
+        <div className="text-right">
+          <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+            {t.common.close}
+          </Button>
         </div>
-
-        {/* Add New Group Form */}
-        <div className="shrink-0 px-5 sm:px-6 pt-4 pb-3 border-b border-[var(--kcn-border)] bg-[var(--kcn-bg)]/40">
-          <form onSubmit={handleAddGroup} className="space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
-              <div className="sm:w-32 shrink-0">
-                <label
-                  htmlFor="new-group-code"
-                  className="block text-xs font-semibold text-[var(--kcn-text-muted)] mb-1"
-                >
-                  {t.members.groupCodeLabel}
-                </label>
-                <input
+      }
+    >
+      <div className="space-y-5">
+          {isAdmin && (
+            <form className="space-y-3 rounded-lg border border-[var(--kcn-border)] p-3" onSubmit={async (e) => {
+              e.preventDefault();
+              const code = newCode.trim().toUpperCase();
+              if (groups.some((group) => group.code === code)) {
+                setError(t.members.groupCodeExists);
+                return;
+              }
+              if (await saveGroup({ code, name: newName, visibilityMode: newMode, visibleMemberIds: newVisibleIds })) {
+                setNewCode(''); setNewName(''); setNewMode('own_group'); setNewVisibleIds([]); setSelectedCode(code);
+              }
+            }}>
+              <h3 className="font-semibold">{t.members.addGroupBtn}</h3>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Input
                   id="new-group-code"
-                  type="text"
-                  maxLength={10}
+                  label={t.members.groupCodeLabel}
                   value={newCode}
-                  onChange={(e) =>
-                    setNewCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
-                  }
+                  maxLength={10}
+                  onChange={(e) => setNewCode(e.target.value.toUpperCase())}
                   placeholder={t.members.groupCodePlaceholder}
-                  className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2 font-mono text-sm uppercase text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
                 />
-              </div>
-              <div className="flex-1 min-w-0">
-                <label
-                  htmlFor="new-group-name"
-                  className="block text-xs font-semibold text-[var(--kcn-text-muted)] mb-1"
-                >
-                  {t.members.groupNameLabel}
-                </label>
-                <input
+                <Input
                   id="new-group-name"
-                  type="text"
-                  maxLength={40}
+                  label={t.members.groupNameLabel}
                   value={newName}
+                  maxLength={40}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder={t.members.groupNamePlaceholder}
-                  className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2 text-sm text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
                 />
               </div>
-              <button
-                type="submit"
+              <VisibilityFields t={t} members={members} maskPii={maskPii} mode={newMode} selected={newVisibleIds} onModeChange={setNewMode} onSelectedChange={setNewVisibleIds} prefix="new-group" />
+              <Button type="submit" disabled={busy} variant="primary">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {t.members.addGroupBtn}
+              </Button>
+            </form>
+          )}
+          {groups.length > 0 && (
+            <div className="space-y-3">
+              <Select
+                id="managed-group"
+                label={t.members.branchCode}
+                value={selectedCode}
                 disabled={busy}
-                aria-label={t.members.addGroupBtn}
-                title={t.members.addGroupBtn}
-                className="inline-flex items-center justify-center w-full sm:w-10 h-[38px] rounded-lg bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-              </button>
+                onChange={(e) => setSelectedCode(e.target.value)}
+                options={groups.map((group) => ({
+                  value: group.code,
+                  label: `${group.code} — ${group.name}`,
+                }))}
+              />
+              {loading && <p role="status">{t.common.loading}</p>}
+              {isAdmin && settings && !loading && (
+                <div className="space-y-3 rounded-lg border border-[var(--kcn-border)] p-3">
+                  <Input
+                    id="edit-group-name"
+                    label={t.members.groupNameLabel}
+                    value={settings.name}
+                    maxLength={40}
+                    onChange={(e) => setSettings({ ...settings, name: e.target.value })}
+                  />
+                  <VisibilityFields t={t} members={members} maskPii={maskPii} mode={settings.visibilityMode} selected={settings.visibleMemberIds}
+                    onModeChange={(visibilityMode) => setSettings({ ...settings, visibilityMode })}
+                    onSelectedChange={(visibleMemberIds) => setSettings({ ...settings, visibleMemberIds })} prefix="edit-group" />
+                  <div className="flex gap-2">
+                    <Button type="button" variant="secondary" disabled={busy} onClick={() => void saveGroup(settings)}>{t.members.saveGroupBtn}</Button>
+                    <Button type="button" variant="danger" disabled={busy || groups.length <= 1} onClick={async () => {
+                      setBusy(true); setError('');
+                      try { await onDeleteGroup(selectedCode); }
+                      catch (err) { setError(err instanceof Error ? err.message : t.members.groupDeleteError); }
+                      finally { setBusy(false); }
+                    }}>
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      {t.members.deleteGroupBtn}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {!loading && loaded && (
+                <div className="space-y-3 rounded-lg border border-[var(--kcn-border)] p-3">
+                  <h3 className="font-semibold">{t.members.groupMemberships}</h3>
+                  <ul className="space-y-2">
+                    {memberships.map((membership) => {
+                      const member = members.find((item) => item.id === membership.memberId);
+                      const locked = !isAdmin && (membership.groupRole === 'group_admin' || !member || member.role === 'admin');
+                      return <li key={membership.memberId} className="flex flex-wrap items-center gap-2">
+                        <span className="min-w-0 flex-1 text-sm">{member ? `${memberName(member)} (${member.loginId})` : membership.memberId}</span>
+                        <Badge variant={membership.groupRole === 'group_admin' ? 'accent' : 'default'}>
+                          {roleLabel(membership.groupRole)}
+                        </Badge>
+                        <Select
+                          aria-label={`${t.members.role} ${member ? memberName(member) : membership.memberId}`}
+                          value={membership.groupRole}
+                          disabled={busy || locked}
+                          onChange={(e) => void changeMembership(membership.memberId, e.target.value as GroupRole)}
+                          className="!w-auto"
+                          options={[
+                            ...(membership.groupRole === 'group_admin' && !isAdmin
+                              ? [{ value: 'group_admin', label: roleLabel('group_admin') }]
+                              : []),
+                            ...availableRoles.map((role) => ({ value: role, label: roleLabel(role) })),
+                          ]}
+                        />
+                        <Button type="button" variant="secondary" size="sm" disabled={busy || locked}
+                          aria-label={`${t.members.groupRemoveMember} ${member ? memberName(member) : membership.memberId}`}
+                          onClick={() => void changeMembership(membership.memberId, null)}>
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </Button>
+                      </li>;
+                    })}
+                  </ul>
+                  <div className="flex flex-wrap gap-2">
+                    <Select
+                      aria-label={t.members.groupSelectMember}
+                      value={memberId}
+                      onChange={(e) => setMemberId(e.target.value)}
+                      className="!w-auto flex-1"
+                      options={[
+                        { value: '', label: t.members.groupSelectMember },
+                        ...availableMembers.map((member) => ({
+                          value: member.id,
+                          label: `${memberName(member)} (${member.loginId})`,
+                        })),
+                      ]}
+                    />
+                    <Select
+                      aria-label={t.members.role}
+                      value={newRole}
+                      onChange={(e) => setNewRole(e.target.value as GroupRole)}
+                      className="!w-auto"
+                      options={availableRoles.map((role) => ({
+                        value: role,
+                        label: roleLabel(role),
+                      }))}
+                    />
+                    <Button type="button" disabled={busy || !memberId} onClick={() => void changeMembership(memberId, newRole)}>
+                      {t.members.groupAddMember}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
-            {error && (
-              <p role="alert" className="text-xs font-medium text-[var(--kcn-danger)]">
-                {error}
-              </p>
-            )}
-          </form>
-        </div>
-
-        {/* Existing Groups List */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 py-4">
-          <ul className="rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] divide-y divide-[var(--kcn-border)]">
-            {groups.map((group) => {
-              const count = activeCountByGroup(group.code);
-              const isEditing = editingCode === group.code;
-              const cannotDelete = count > 0 || groups.length <= 1;
-
-              return (
-                <li
-                  key={group.code}
-                  className="px-4 py-3 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <span className="font-mono text-xs font-bold px-2 py-1 rounded bg-[var(--kcn-surface)] border border-[var(--kcn-border-strong)] text-[var(--kcn-text)] shrink-0">
-                      {group.code}
-                    </span>
-
-                    {isEditing ? (
-                      <input
-                        type="text"
-                        aria-label={t.members.groupNameLabel}
-                        maxLength={40}
-                        value={editingName}
-                        onChange={(e) => setEditingName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleSaveRename(group.code);
-                          } else if (e.key === 'Escape') {
-                            setEditingCode(null);
-                            setEditingName('');
-                          }
-                        }}
-                        className="flex-1 min-w-0 rounded-md border border-[var(--kcn-accent)] bg-[var(--kcn-surface)] px-2.5 py-1 text-sm text-[var(--kcn-text)] focus:outline-none"
-                      />
-                    ) : (
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[var(--kcn-text)] truncate">
-                          {group.name}
-                        </div>
-                        <div className="text-xs font-mono text-[var(--kcn-text-muted)] tabular-nums">
-                          {count}
-                          {t.members.groupMemberCountSuffix}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {isEditing ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={t.members.saveGroupBtn}
-                          title={t.members.saveGroupBtn}
-                          onClick={() => handleSaveRename(group.code)}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-md bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 cursor-pointer"
-                        >
-                          <Check className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={t.common.cancel}
-                          title={t.common.cancel}
-                          onClick={() => {
-                            setEditingCode(null);
-                            setEditingName('');
-                          }}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border-strong)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer"
-                        >
-                          <X className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={`${t.members.editGroupBtn} ${group.code}`}
-                          title={t.members.editGroupBtn}
-                          onClick={() => {
-                            setError('');
-                            setEditingCode(group.code);
-                            setEditingName(group.name);
-                          }}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy || cannotDelete}
-                          title={cannotDelete ? t.members.groupInUseHint : t.members.deleteGroupBtn}
-                          aria-label={`${t.members.deleteGroupBtn} ${group.code}`}
-                          onClick={() => handleDelete(group.code)}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] text-[var(--kcn-danger)] hover:border-[var(--kcn-danger)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        <div className="shrink-0 border-t border-[var(--kcn-border)] px-5 sm:px-6 py-3.5 flex justify-end bg-[var(--kcn-surface)]">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onClose}
-            className="rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-4 py-2 text-sm font-medium text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] cursor-pointer"
-          >
-            {t.common.close}
-          </button>
-        </div>
+          )}
+          {error && <p role="alert" className="text-sm text-[var(--kcn-danger)]">{error}</p>}
       </div>
-    </div>
+    </Modal>
   );
 };

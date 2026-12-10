@@ -76,14 +76,42 @@ interface ComposerViewProps {
   groups: MemberGroup[];
   existingDocuments: OfficialDocument[];
   templates: DocumentTemplate[];
-  designLibrary: DesignLibrary;
+  sharedDesignLibrary: DesignLibrary;
+  designLibraries: Record<string, DesignLibrary>;
   editingDocument: OfficialDocument | null;
   initialTemplate: DocumentTemplate | null;
   initialDesign?: DocumentDesign | null;
+  initialBranchCode?: string | null;
   onSaveDocument: (doc: Partial<OfficialDocument>) => Promise<OfficialDocument | null>;
   onSaveTemplate: (tpl: Omit<DocumentTemplate, 'id' | 'createdAt'>) => Promise<void>;
   onCreateNewDocument: () => void;
   onOpenSavedDocument: (docId: string) => void;
+}
+
+function getDefaultDesign(library: DesignLibrary): DocumentDesign {
+  let resolved: DocumentDesign = {
+    ...DEFAULT_DOCUMENT_DESIGN,
+    ...library.defaultDesign,
+  };
+  if (!resolved.customHeaderHtml && library.headerPresets.length > 0) {
+    const defaultHeader =
+      library.headerPresets.find((preset) => preset.id === resolved.headerPresetId) ||
+      library.headerPresets.find((preset) => preset.isDefault) ||
+      library.headerPresets[0];
+    if (defaultHeader) {
+      resolved = applyHeaderPresetToDesign(resolved, defaultHeader, library.assets);
+    }
+  }
+  if (!resolved.customFooterHtml && library.footerPresets.length > 0) {
+    const defaultFooter =
+      library.footerPresets.find((preset) => preset.id === resolved.footerPresetId) ||
+      library.footerPresets.find((preset) => preset.isDefault) ||
+      library.footerPresets[0];
+    if (defaultFooter) {
+      resolved = applyFooterPresetToDesign(resolved, defaultFooter, library.assets);
+    }
+  }
+  return resolved;
 }
 
 export const ComposerView: React.FC<ComposerViewProps> = ({
@@ -93,21 +121,20 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   groups,
   existingDocuments,
   templates,
-  designLibrary,
+  sharedDesignLibrary,
+  designLibraries,
   editingDocument,
   initialTemplate,
   initialDesign,
+  initialBranchCode,
   onSaveDocument,
   onSaveTemplate,
   onCreateNewDocument,
   onOpenSavedDocument,
 }) => {
-  const approvableMembers = useMemo(
-    () => members.filter((m) => m.status === 'active' && (m.role === 'approver' || m.role === 'admin')),
-    [members]
-  );
-
-  const initialBranch = editingDocument?.branchCode || currentUser.branchCode || 'HQ';
+  const initialBranch = editingDocument?.branchCode ||
+    (initialBranchCode && groups.some((group) => group.code === initialBranchCode) ? initialBranchCode : '') ||
+    (groups.some((group) => group.code === currentUser.branchCode) ? currentUser.branchCode : groups[0]?.code) || 'HQ';
   const defaultAutoNumber = useMemo(
     () =>
       editingDocument?.docNumber ||
@@ -121,6 +148,26 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   const [docId, setDocId] = useState<string | undefined>(editingDocument?.id);
   const [branchCode, setBranchCode] = useState(initialBranch);
+  const designLibrary = designLibraries[branchCode] ?? sharedDesignLibrary;
+  const [approvableMembers, setApprovableMembers] = useState<{ id: string; fullName: string }[]>([]);
+  const [approversLoading, setApproversLoading] = useState(true);
+  const [approversError, setApproversError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setApproversLoading(true);
+    setApproversError('');
+    setApprovableMembers([]);
+    apiClient.listGroupApprovers(branchCode).then(({ approvers }) => {
+      if (!active) return;
+      setApprovableMembers(approvers);
+      setSelectedApproverIds((current) => current.filter((id) => approvers.some((approver) => approver.id === id)));
+    }).catch((err) => {
+      if (active) setApproversError(err instanceof Error ? err.message : t.composer.approversLoadError);
+    }).finally(() => {
+      if (active) setApproversLoading(false);
+    });
+    return () => { active = false; };
+  }, [branchCode, t.composer.approversLoadError]);
   const [docNumber, setDocNumber] = useState(defaultAutoNumber);
   const [category, setCategory] = useState(editingDocument?.category || initialTemplate?.category || '협조요청');
   const [securityLevel, setSecurityLevel] = useState<SecurityLevel>(
@@ -180,36 +227,22 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     if (initialDesign) {
       return { ...DEFAULT_DOCUMENT_DESIGN, ...initialDesign };
     }
-    let resolved: DocumentDesign = {
-      ...DEFAULT_DOCUMENT_DESIGN,
-      ...designLibrary.defaultDesign,
-    };
-    if (!resolved.customHeaderHtml && designLibrary.headerPresets.length > 0) {
-      const defHeader =
-        designLibrary.headerPresets.find((p) => p.id === resolved.headerPresetId) ||
-        designLibrary.headerPresets.find((p) => p.isDefault) ||
-        designLibrary.headerPresets[0];
-      if (defHeader) {
-        resolved = applyHeaderPresetToDesign(resolved, defHeader, designLibrary.assets);
-      }
-    }
-    if (!resolved.customFooterHtml && designLibrary.footerPresets.length > 0) {
-      const defFooter =
-        designLibrary.footerPresets.find((p) => p.id === resolved.footerPresetId) ||
-        designLibrary.footerPresets.find((p) => p.isDefault) ||
-        designLibrary.footerPresets[0];
-      if (defFooter) {
-        resolved = applyFooterPresetToDesign(resolved, defFooter, designLibrary.assets);
-      }
-    }
-    return resolved;
+    return getDefaultDesign(designLibrary);
   });
+  const handleChangeBranchCode = (nextBranchCode: string) => {
+    setBranchCode(nextBranchCode);
+    if (!editingDocument && !initialTemplate && !initialDesign) {
+      setDesign(
+        getDefaultDesign(designLibraries[nextBranchCode] ?? sharedDesignLibrary)
+      );
+    }
+  };
 
   const [selectedApproverIds, setSelectedApproverIds] = useState<string[]>(() => {
     if (editingDocument?.approvalSteps?.length) {
       return editingDocument.approvalSteps.map((s) => s.approverId);
     }
-    return approvableMembers.slice(0, 2).map((m) => m.id);
+    return [];
   });
 
   const [mode, setMode] = useState<'write' | 'preview'>('write');
@@ -459,9 +492,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   };
 
   const previewApprovalSteps: ApprovalStep[] = useMemo(() => {
-    if (editingDocument?.approvalSteps?.length) return editingDocument.approvalSteps;
     return selectedApproverIds.map((id, idx) => {
-      const m = members.find((mem) => mem.id === id);
+      const m = approvableMembers.find((mem) => mem.id === id);
       return {
         order: idx + 1,
         roleLabel: idx === selectedApproverIds.length - 1 ? '결재' : '검토',
@@ -470,7 +502,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         status: 'pending',
       };
     });
-  }, [editingDocument, selectedApproverIds, members]);
+  }, [approvableMembers, selectedApproverIds]);
 
   const handleAutoNumber = (nextBranch?: string) => {
     const targetBranch = nextBranch || branchCode;
@@ -564,6 +596,10 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     setFeedback('');
     if (DOCUMENT_LANGUAGES.some((lang) => translations[lang] && !translations[lang]!.title.trim())) {
       setError(t.paper.titleRequired);
+      return;
+    }
+    if (approversLoading || approversError) {
+      setError(approversError || t.common.loading);
       return;
     }
     if (submitForApproval && previewApprovalSteps.length === 0) {
@@ -1155,7 +1191,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               voiceError={voiceError}
               onChangeDocNumber={setDocNumber}
               onAutoNumber={handleAutoNumber}
-              onChangeBranchCode={setBranchCode}
+              onChangeBranchCode={handleChangeBranchCode}
               onChangeSecurityLevel={setSecurityLevel}
               onChangeTitle={setTitle}
               onChangeSenderOrg={setSenderOrg}
@@ -1193,6 +1229,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 {t.composer.approversLabel}
               </div>
               <div className="space-y-1.5">
+                {approversLoading && <p role="status">{t.common.loading}</p>}
+                {approversError && <p role="alert" className="text-[var(--kcn-danger)]">{approversError}</p>}
                 {approvableMembers.map((m) => (
                   <label
                     key={m.id}
@@ -1206,11 +1244,11 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                         className="w-3.5 h-3.5 rounded accent-[var(--kcn-accent)] cursor-pointer shrink-0"
                       />
                       <span className="truncate">
-                        {m.fullName} ({m.title || m.branchCode})
+                        {m.fullName}
                       </span>
                     </span>
                     <span className="font-mono text-[11px] text-[var(--kcn-text-subtle)] shrink-0">
-                      {m.branchCode}
+                      {branchCode}
                     </span>
                   </label>
                 ))}

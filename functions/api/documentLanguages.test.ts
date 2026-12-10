@@ -33,6 +33,8 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
   }
   migration('0011_document_review_and_access.sql');
   migration('0012_announcements.sql');
+  migration('0013_group_roles_and_visibility.sql');
+  migration('0014_attachment_ownership.sql');
 
   const db = {
     prepare(query: string) {
@@ -91,6 +93,8 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
   const created = (await create.json() as { document: { id: string; title: string; bodyHtml: string; versions: { id: string }[] } }).document;
   assert.equal(created.title, 'Title');
   assert.equal(created.bodyHtml, translations.en.bodyHtml);
+  const draftApproval = await call(`/api/documents/${created.id}/approval`, { decision: 'approved' }, token);
+  assert.equal(draftApproval.status, 409);
   const initialVersion = created.versions[0].id;
   const edited = structuredClone(translations);
   edited.id.bodyHtml = '<p>Edited</p>';
@@ -259,6 +263,21 @@ test('D1 migrates legacy documents and persists, shares, and reverts multilingua
     comment: '',
   }, approverToken);
   assert.equal(approval.status, 200, await approval.clone().text());
+  const approvalDocument = (await approval.json() as { document: { verificationToken: string } }).document;
+  const verification = await call(`/api/share/${approvalDocument.verificationToken}/access`, {});
+  assert.equal(verification.status, 200);
+  const verificationPayload = await verification.json() as Record<string, unknown>;
+  assert.equal(verificationPayload.verificationOnly, true);
+  assert.equal(verificationPayload.docNumber, 'KCN-TEST-RECIPIENT');
+  assert.equal('bodyHtml' in verificationPayload, false);
+  assert.equal('translations' in verificationPayload, false);
+  assert.equal('recipientName' in verificationPayload, false);
+  const untrustedPdf = await call(`/api/documents/${recipientDocument.id}/dispatch`, {
+    channel: 'email',
+    target: 'recipient@example.test',
+    pdfBase64: 'JVBERi0=',
+  }, token);
+  assert.equal(untrustedPdf.status, 503);
   const portalDispatch = await call(`/api/documents/${recipientDocument.id}/dispatch`, {
     channel: 'portal',
     target: 'KCN',

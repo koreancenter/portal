@@ -7,3 +7,7 @@ coverage/
 .env*
 !.env.example
 .kcn_data/
+.wrangler/
+.aistudio/
+dev-dist/
+.dev.vars

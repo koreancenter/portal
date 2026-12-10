@@ -82,6 +82,29 @@ test('local API saves multilingual drafts and exposes a development-only mock', 
     assert.equal(create.status, 201, await create.clone().text());
     const { document } = await create.json() as { document: { id: string; translations: typeof translations } };
     assert.deepEqual(document.translations, translations);
+    assert.equal((await call(`/api/documents/${document.id}/approval`, { decision: 'approved' }, token)).status, 409);
+    const pending = await call('/api/documents', {
+      title: 'Private document',
+      bodyHtml: '<p>Private content</p>',
+      status: 'pending_approval',
+      approvalSteps: [{ approverId: 'mem-hq-001' }],
+    }, token);
+    assert.equal(pending.status, 201);
+    const pendingDoc = (await pending.json() as { document: { id: string } }).document;
+    const approved = await call(`/api/documents/${pendingDoc.id}/approval`, { decision: 'approved' }, token);
+    assert.equal(approved.status, 200);
+    const approvedDoc = (await approved.json() as { document: { verificationToken: string } }).document;
+    const verification = await call(`/api/share/${approvedDoc.verificationToken}/access`, {});
+    assert.equal(verification.status, 200);
+    const verificationPayload = await verification.json() as Record<string, unknown>;
+    assert.equal(verificationPayload.verificationOnly, true);
+    assert.equal('bodyHtml' in verificationPayload, false);
+    const untrustedPdf = await call(`/api/documents/${pendingDoc.id}/dispatch`, {
+      channel: 'email',
+      target: 'recipient@example.test',
+      pdfBase64: 'JVBERi0=',
+    }, token);
+    assert.equal(untrustedPdf.status, 503);
     await stop();
     await start('production');
     const nextLogin = await call('/api/auth/login', { loginId: 'kcn-admin', password: 'synthetic-admin-password' });

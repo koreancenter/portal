@@ -3,6 +3,7 @@ import { apiClient } from '../lib/apiClient';
 import type {
   AuthUser,
   DocumentReviewItem,
+  GroupMembership,
   Member,
   OfficialDocument,
   ReviewItemKind,
@@ -14,6 +15,7 @@ interface DocumentReviewPanelProps {
   t: TranslationDict;
   document: OfficialDocument;
   currentUser: AuthUser;
+  groupMemberships: GroupMembership[];
   members: Member[];
   onDocumentAccessChanged: (document: OfficialDocument) => void;
   onRefreshNotifications: () => Promise<void>;
@@ -36,6 +38,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   t,
   document,
   currentUser,
+  groupMemberships,
   members,
   onDocumentAccessChanged,
   onRefreshNotifications,
@@ -55,6 +58,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const [restrictAccess, setRestrictAccess] = useState(document.accessMode === 'restricted');
   const [accessSaving, setAccessSaving] = useState(false);
   const [accessFeedback, setAccessFeedback] = useState('');
+  const [reviewerIds, setReviewerIds] = useState<string[]>([]);
+  const [reviewersError, setReviewersError] = useState('');
 
   const activeMembers = useMemo(
     () => members.filter((member) => member.status === 'active' && member.id !== currentUser.id),
@@ -70,12 +75,29 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     ),
     [activeMembers, document]
   );
-  const taskAssignees = membersWithDocumentAccess.filter((member) =>
-    member.role === 'admin' || member.role === 'approver' || member.role === 'author'
-  );
   const isDocumentOwner = currentUser.role === 'admin' || document.createdBy === currentUser.loginId;
-  const mayAddReview = ['draft', 'pending_approval', 'rejected'].includes(document.status);
+  const canReview = currentUser.role === 'admin' || groupMemberships.some((membership) =>
+    membership.groupCode === document.branchCode && membership.groupRole !== 'viewer');
+  const mayAddReview = canReview && ['draft', 'pending_approval', 'rejected'].includes(document.status);
+  const canManageAccess = currentUser.role === 'admin' || groupMemberships.some((membership) =>
+    membership.groupCode === document.branchCode &&
+    (membership.groupRole === 'group_admin' ||
+      (membership.groupRole === 'author' && document.createdBy === currentUser.loginId)));
+  const taskAssignees = membersWithDocumentAccess.filter((member) => reviewerIds.includes(member.id));
   const rootItems = useMemo(() => items.filter((item) => !item.parentItemId), [items]);
+
+  useEffect(() => {
+    if (!canReview) return;
+    let active = true;
+    setReviewerIds([]);
+    setReviewersError('');
+    apiClient.listGroupApprovers(document.branchCode).then(({ reviewerIds: ids }) => {
+      if (active) setReviewerIds(ids);
+    }).catch((cause) => {
+      if (active) setReviewersError(cause instanceof Error ? cause.message : t.composer.approversLoadError);
+    });
+    return () => { active = false; };
+  }, [canReview, document.branchCode, t.composer.approversLoadError]);
 
   const refreshItems = async () => {
     setLoading(true);
@@ -306,6 +328,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
           </form>
         )}
 
+        {reviewersError && <p role="alert" className="text-sm text-[var(--kcn-danger)]">{reviewersError}</p>}
         {error && <p role="alert" className="text-sm text-[var(--kcn-danger)]">{error}</p>}
         {loading ? (
           <p className="text-sm text-[var(--kcn-text-muted)]">{t.documents.reviewLoading}</p>
@@ -317,7 +340,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               const replies = items.filter((reply) => reply.parentItemId === item.id);
               const assignedMember = members.find((member) => member.id === item.assignedTo);
               const author = members.find((member) => member.id === item.createdBy);
-              const mayResolve = isDocumentOwner || item.createdBy === currentUser.id || item.assignedTo === currentUser.id;
+              const mayResolve = canReview && (isDocumentOwner || item.createdBy === currentUser.id || item.assignedTo === currentUser.id);
               return (
                 <article key={item.id} className="rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -345,7 +368,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                       {item.mentionedMemberIds.map((id) => `@${members.find((member) => member.id === id)?.fullName ?? id}`).join(' · ')}
                     </p>
                   )}
-                  {item.status === 'open' && (
+                  {item.status === 'open' && canReview && (
                     <div className="flex flex-wrap gap-2">
                       {mayResolve && (
                         item.kind === 'suggestion' && isDocumentOwner ? (
@@ -365,7 +388,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                       <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--kcn-text)]">{reply.body}</p>
                     </div>
                   ))}
-                  {item.status === 'open' && (
+                  {item.status === 'open' && mayAddReview && (
                     <div className="flex gap-2 border-t border-[var(--kcn-border)] pt-3">
                       <input
                         value={replyDrafts[item.id] ?? ''}
@@ -383,7 +406,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         )}
       </section>
 
-      {isDocumentOwner && (
+      {canManageAccess && (
         <section className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-bold text-[var(--kcn-text)]">{t.documents.reviewAccessTitle}</h2>

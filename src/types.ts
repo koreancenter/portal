@@ -8,12 +8,26 @@ export type DocumentTranslations = Partial<Record<Locale, DocumentContent>>;
 export type ThemeId = 'dark' | 'spring' | 'summer' | 'autumn' | 'winter';
 
 export type MemberRole = 'admin' | 'approver' | 'author' | 'member';
+export type GroupRole = 'group_admin' | 'approver' | 'author' | 'viewer';
+export type GroupVisibilityMode = 'all' | 'own_group' | 'custom';
 export type MemberStatus = 'active' | 'suspended' | 'anonymized';
 export type Jurisdiction = 'KR' | 'ID' | 'GLOBAL';
 
 export interface MemberGroup {
   code: string;
   name: string;
+}
+
+export interface GroupSettings extends MemberGroup {
+  visibilityMode: GroupVisibilityMode;
+  visibleMemberIds: string[];
+}
+
+export interface GroupMembership {
+  groupCode: string;
+  memberId: string;
+  groupRole: GroupRole;
+  createdAt: string;
 }
 
 export interface Member {
@@ -95,6 +109,7 @@ export type DesignLogoPosition = 'left' | 'center' | 'right';
 
 export interface DesignAsset {
   id: string;
+  groupCode?: string | null;
   name: string;
   category: DesignAssetCategory;
   dataUrl: string;
@@ -107,6 +122,7 @@ export interface DesignAsset {
 
 export interface DesignSectionPreset {
   id: string;
+  groupCode?: string | null;
   type: 'header' | 'footer';
   name: string;
   description: string;
@@ -156,6 +172,7 @@ export interface DocumentDesign {
 }
 
 export interface DesignLibrary {
+  groupCode?: string | null;
   headerPresets: DesignSectionPreset[];
   footerPresets: DesignSectionPreset[];
   assets: DesignAsset[];
@@ -356,6 +373,7 @@ export interface AuthUser {
 }
 
 export interface ShareLinkPayload {
+  verificationOnly?: false;
   defaultLang?: Locale;
   translations?: DocumentTranslations;
   token: string;
@@ -379,4 +397,14 @@ export interface ShareLinkPayload {
   disableDownload: boolean;
   expiresAt: string;
   requiresPasscode?: boolean;
+}
+
+export interface ShareVerificationPayload {
+  verificationOnly: true;
+  token: string;
+  docNumber: string;
+  status: DocumentStatus;
+  issuedAt?: string;
+  expiresAt: string;
+  requiresPasscode?: false;
 }

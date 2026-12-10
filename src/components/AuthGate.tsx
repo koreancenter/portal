@@ -46,6 +46,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [mode, setMode] = useState<AuthMode>(() => (initialized && initialResetToken ? 'reset' : 'login'));
   const [loginId, setLoginId] = useState(initialized ? '' : (adminLoginId ?? ''));
   const [password, setPassword] = useState('');
+  const [setupSecret, setSetupSecret] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -127,7 +128,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       }
       setSubmitting(true);
       try {
-        const res = await apiClient.bootstrapAdmin(password);
+        const res = await apiClient.bootstrapAdmin(password, setupSecret);
         setAuthToken(res.token);
         onAuthenticated(res.user);
       } catch (err) {
@@ -297,6 +298,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 )}
 
                 <form onSubmit={handleSubmitLoginOrBootstrap} className="mt-7 space-y-5">
+                  {!initialized && (
+                    <div>
+                      <label htmlFor="kcn-setup-secret" className="block text-sm font-semibold text-[var(--kcn-text)] mb-2">
+                        {t.auth.setupSecretLabel}
+                      </label>
+                      <input
+                        id="kcn-setup-secret"
+                        type="password"
+                        autoComplete="off"
+                        value={setupSecret}
+                        onChange={(e) => setSetupSecret(e.target.value)}
+                        required
+                        className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-4 py-3 text-base text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)]"
+                      />
+                    </div>
+                  )}
                   <div>
                     <label
                       htmlFor="kcn-login-id"

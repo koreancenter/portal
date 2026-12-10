@@ -5,7 +5,6 @@
  */
 import {
   DEFAULT_DOCUMENT_DESIGN,
-  DEFAULT_MEMBER_GROUPS,
   SEED_FOOTER_PRESETS,
   SEED_HEADER_PRESETS,
   SEED_TEMPLATES,
@@ -53,7 +52,6 @@ import {
   sanitizeDocumentDesign,
 } from '../../src/utils/designAssets';
 import {
-  canDownloadR2Attachment,
   resolveSafeAppOrigin,
   sanitizeSubmittedApprovalSteps,
 } from '../../src/utils/security';
@@ -65,13 +63,8 @@ import {
   revertDocumentToVersion,
 } from '../../src/utils/docVersions';
 import {
-  MAX_OFFICIAL_PDF_BASE64_LENGTH,
-  MAX_OFFICIAL_PDF_BYTES,
-  buildOfficialPdfKey,
   buildOfficialTransmittalEmailHtml,
   extractOfficialPdfArchive,
-  isValidPdfBytes,
-  isValidSha256Hex,
   sanitizePdfPathSegment,
 } from '../../src/utils/officialPdf';
 import {
@@ -113,6 +106,7 @@ interface CloudflareEnv {
   APP_URL?: string;
   ADMIN_LOGIN_ID?: string;
   ADMIN_PASSCODE?: string;
+  ADMIN_BOOTSTRAP_SECRET?: string;
   SESSION_SECRET?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
@@ -121,6 +115,9 @@ interface CloudflareEnv {
 interface AuthSession extends AuthUser {
   sessionVersion: number;
 }
+
+type GroupRole = 'group_admin' | 'approver' | 'author' | 'viewer';
+type GroupRoles = Map<string, GroupRole>;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -552,13 +549,24 @@ function canAccessDocument(doc: OfficialDocument, user: AuthUser): boolean {
   return doc.securityLevel === 'public' || doc.securityLevel === 'internal';
 }
 
-function canWriteDocuments(user: AuthUser): boolean {
-  return user.role === 'admin' || user.role === 'approver' || user.role === 'author';
+function canWriteDocuments(user: AuthUser, roles: GroupRoles): boolean {
+  return user.role === 'admin' || [...roles.values()].some((role) => role !== 'viewer');
 }
 
-function canMutateDocument(doc: OfficialDocument, user: AuthUser): boolean {
-  if (!canWriteDocuments(user)) return false;
-  return user.role === 'admin' || doc.createdBy === user.loginId;
+function canManageDesignLibrary(user: AuthUser, roles: GroupRoles, groupCode: string | null): boolean {
+  return user.role === 'admin' || (groupCode !== null && roles.get(groupCode) === 'group_admin');
+}
+
+function canWriteGroup(user: AuthUser, roles: GroupRoles, code: string): boolean {
+  const role = roles.get(code);
+  return user.role === 'admin' || role === 'author' || role === 'group_admin';
+}
+
+function canMutateDocument(doc: OfficialDocument, user: AuthUser, roles: GroupRoles): boolean {
+  if (user.role === 'admin') return true;
+  const role = roles.get(doc.branchCode);
+  return canAccessDocument(doc, user) &&
+    (role === 'group_admin' || (role === 'author' && doc.createdBy === user.loginId));
 }
 
 async function sanitizeRecipientMemberIds(
@@ -586,25 +594,77 @@ async function sanitizeRecipientMemberIds(
 }
 
 async function loadMemberGroups(db: D1Database): Promise<MemberGroup[]> {
-  const row = await db
-    .prepare("SELECT value FROM system_config WHERE key = 'member_groups'")
-    .first<{ value: string }>();
-  if (row?.value) {
-    const parsed = safeParseJson<MemberGroup[]>(row.value, []);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.filter((g) => g && typeof g.code === 'string' && typeof g.name === 'string');
-    }
-  }
-  return DEFAULT_MEMBER_GROUPS.map((g) => ({ ...g }));
+  const rows = await db.prepare('SELECT code, name FROM member_groups ORDER BY code').all<MemberGroup>();
+  return rows.results;
 }
 
-async function saveMemberGroups(db: D1Database, groups: MemberGroup[]): Promise<void> {
-  await db
-    .prepare(
-      "INSERT INTO system_config (key, value, updated_at) VALUES ('member_groups', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
-    )
-    .bind(JSON.stringify(groups), new Date().toISOString())
-    .run();
+async function loadVisibleMembers(db: D1Database, user: AuthUser): Promise<Member[]> {
+  const rows = user.role === 'admin'
+    ? await db.prepare('SELECT * FROM members ORDER BY created_at DESC').all()
+    : await db.prepare(`
+        SELECT m.* FROM members m
+        WHERE m.id = ? OR EXISTS (
+          SELECT 1 FROM group_memberships mine
+          JOIN member_groups g ON g.code = mine.group_code
+          WHERE mine.member_id = ? AND (
+            g.visibility_mode = 'all'
+            OR EXISTS (SELECT 1 FROM group_memberships theirs
+                       WHERE theirs.group_code = mine.group_code AND theirs.member_id = m.id)
+            OR (g.visibility_mode = 'custom' AND EXISTS (
+              SELECT 1 FROM group_visible_members v
+              WHERE v.group_code = mine.group_code AND v.target_member_id = m.id
+            ))
+          )
+        ) ORDER BY m.created_at DESC
+      `).bind(user.id, user.id).all();
+  return rows.results.map(rowToMember);
+}
+
+async function maskVisibleMembers(db: D1Database, user: AuthUser, members: Member[]): Promise<Member[]> {
+  if (user.role === 'admin') return members;
+  const managed = await db.prepare(`SELECT DISTINCT theirs.member_id
+    FROM group_memberships mine
+    JOIN group_memberships theirs ON theirs.group_code = mine.group_code
+    WHERE mine.member_id = ? AND mine.group_role = 'group_admin'`)
+    .bind(user.id).all<{ member_id: string }>();
+  const managedIds = new Set(managed.results.map((row) => row.member_id));
+  return members.map((member) =>
+    managedIds.has(member.id) || member.id === user.id || member.status === 'anonymized'
+      ? member : { ...member, email: maskEmail(member.email), phone: maskPhone(member.phone) });
+}
+
+async function validateAttachments(db: D1Database, raw: unknown, user: AuthUser, docId: string | null): Promise<AttachmentRef[] | null> {
+  if (!Array.isArray(raw)) return null;
+  const attachments: AttachmentRef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.key !== 'string' || !item.key) return null;
+    const owner = await db.prepare('SELECT document_id, uploaded_by FROM attachment_ownership WHERE r2_key = ?')
+      .bind(item.key).first<{ document_id: string | null; uploaded_by: string | null }>();
+    if (!owner || !(owner.document_id === docId && docId !== null) &&
+      !(owner.document_id === null && owner.uploaded_by === user.id)) return null;
+    attachments.push(item as AttachmentRef);
+  }
+  return attachments;
+}
+
+const attachmentOwnershipGuard = `NOT EXISTS (
+  SELECT 1 FROM json_each(?) item
+  LEFT JOIN attachment_ownership owner ON owner.r2_key = json_extract(item.value, '$.key')
+  WHERE owner.r2_key IS NULL OR NOT (
+    (owner.document_id IS NOT NULL AND owner.document_id = ?)
+    OR (owner.document_id IS NULL AND owner.uploaded_by IS NOT NULL AND owner.uploaded_by = ?)
+  )
+)`;
+
+function attachmentClaims(db: D1Database, attachments: AttachmentRef[], documentId: string, userId: string) {
+  const serialized = JSON.stringify(attachments);
+  return attachments.map(({ key }) =>
+    db.prepare(`UPDATE attachment_ownership SET document_id = ?
+      WHERE r2_key = ? AND document_id IS NULL AND uploaded_by = ?
+      AND EXISTS (SELECT 1 FROM official_documents WHERE id = ?)
+      AND ${attachmentOwnershipGuard}`)
+      .bind(documentId, key, userId, documentId, serialized, documentId, userId)
+  );
 }
 
 // Per-isolate sliding-window rate limiter for auth & share-link routes
@@ -692,33 +752,6 @@ async function insertNotification(
     .run();
 }
 
-async function notifyDocumentParticipants(
-  db: D1Database,
-  doc: OfficialDocument,
-  actorId: string,
-  kind: UserNotification['kind'],
-  title: string,
-  reviewItemId?: string,
-  extraRecipientIds: string[] = []
-): Promise<void> {
-  const recipientIds = new Set([
-    ...extraRecipientIds,
-    ...doc.approvalSteps.map((step) => step.approverId),
-    ...(doc.accessMemberIds ?? []),
-  ]);
-  if (doc.createdBy !== actorId) {
-    const author = await db
-      .prepare('SELECT id FROM members WHERE login_id = ? AND status = ?')
-      .bind(doc.createdBy, 'active')
-      .first<{ id: string }>();
-    if (author) recipientIds.add(author.id);
-  }
-  recipientIds.delete(actorId);
-  for (const recipientId of recipientIds) {
-    await insertNotification(db, recipientId, doc.id, kind, title, reviewItemId);
-  }
-}
-
 async function loadUserNotifications(db: D1Database, userId: string): Promise<UserNotification[]> {
   const result = await db
     .prepare('SELECT * FROM user_notifications WHERE recipient_id = ? ORDER BY created_at DESC LIMIT 50')
@@ -757,6 +790,7 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
         logo_height_px INTEGER DEFAULT 48,
         show_divider INTEGER NOT NULL DEFAULT 1,
         is_default INTEGER NOT NULL DEFAULT 0,
+        group_code TEXT REFERENCES member_groups(code) ON DELETE CASCADE,
         created_by TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -773,8 +807,19 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
         mime_type TEXT NOT NULL,
         width INTEGER,
         height INTEGER,
+        group_code TEXT REFERENCES member_groups(code) ON DELETE CASCADE,
         created_by TEXT NOT NULL,
         created_at TEXT NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS group_design_defaults (
+        group_code TEXT PRIMARY KEY REFERENCES member_groups(code) ON DELETE CASCADE,
+        design_json TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       )`
     )
     .run();
@@ -783,6 +828,7 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
 function rowToDesignPreset(r: Record<string, unknown>): DesignSectionPreset {
   return {
     id: String(r.id),
+    groupCode: typeof r.group_code === 'string' ? r.group_code : null,
     type: r.type === 'footer' ? 'footer' : 'header',
     name: String(r.name),
     description: String(r.description || ''),
@@ -803,6 +849,7 @@ function rowToDesignPreset(r: Record<string, unknown>): DesignSectionPreset {
 function rowToDesignAsset(r: Record<string, unknown>): DesignAsset {
   return {
     id: String(r.id),
+    groupCode: typeof r.group_code === 'string' ? r.group_code : null,
     name: String(r.name),
     category: normalizeAssetCategory(r.category),
     dataUrl: String(r.data_url),
@@ -814,7 +861,11 @@ function rowToDesignAsset(r: Record<string, unknown>): DesignAsset {
   };
 }
 
-async function loadDesignLibrary(db: D1Database): Promise<DesignLibrary> {
+async function loadDesignLibrary(
+  db: D1Database,
+  groupCode: string | null = null,
+  includeShared = true
+): Promise<DesignLibrary> {
   await ensureDesignTables(db);
   const existingPreset = await db.prepare('SELECT id FROM design_section_presets LIMIT 1').first();
   if (!existingPreset) {
@@ -846,21 +897,87 @@ async function loadDesignLibrary(db: D1Database): Promise<DesignLibrary> {
         .run();
     }
   }
-  const [presetsRes, assetsRes, defaultRow] = await Promise.all([
-    db.prepare('SELECT * FROM design_section_presets ORDER BY updated_at DESC').all(),
-    db.prepare('SELECT * FROM design_assets ORDER BY created_at DESC').all(),
+  const presetScopeSql = groupCode === null
+    ? 'group_code IS NULL'
+    : includeShared
+      ? '(group_code IS NULL OR group_code = ?)'
+      : 'group_code = ?';
+  const assetScopeSql = groupCode === null
+    ? 'group_code IS NULL'
+    : includeShared
+      ? '(group_code IS NULL OR group_code = ?)'
+      : 'group_code = ?';
+  const presetQuery = groupCode === null
+    ? db.prepare(`SELECT * FROM design_section_presets WHERE ${presetScopeSql} ORDER BY updated_at DESC`)
+    : includeShared
+      ? db.prepare(`SELECT * FROM design_section_presets WHERE ${presetScopeSql} ORDER BY CASE WHEN group_code = ? THEN 0 ELSE 1 END, updated_at DESC`).bind(groupCode, groupCode)
+      : db.prepare(`SELECT * FROM design_section_presets WHERE ${presetScopeSql} ORDER BY updated_at DESC`).bind(groupCode);
+  const assetQuery = groupCode === null
+    ? db.prepare(`SELECT * FROM design_assets WHERE ${assetScopeSql} ORDER BY created_at DESC`)
+    : includeShared
+      ? db.prepare(`SELECT * FROM design_assets WHERE ${assetScopeSql} ORDER BY CASE WHEN group_code = ? THEN 0 ELSE 1 END, created_at DESC`).bind(groupCode, groupCode)
+      : db.prepare(`SELECT * FROM design_assets WHERE ${assetScopeSql} ORDER BY created_at DESC`).bind(groupCode);
+  const [presetsRes, assetsRes, defaultRow, groupDefaultRow] = await Promise.all([
+    presetQuery.all(),
+    assetQuery.all(),
     db.prepare("SELECT value FROM system_config WHERE key = 'default_document_design'").first<{ value: string }>(),
+    groupCode
+      ? db.prepare('SELECT design_json FROM group_design_defaults WHERE group_code = ?')
+          .bind(groupCode)
+          .first<{ design_json: string }>()
+      : Promise.resolve(null),
   ]);
   const allPresets = presetsRes.results.map(rowToDesignPreset);
-  const defaultDesign = defaultRow?.value
+  const sharedDefaultDesign = defaultRow?.value
     ? { ...DEFAULT_DOCUMENT_DESIGN, ...safeParseJson<Partial<DocumentDesign>>(defaultRow.value, {}) }
     : { ...DEFAULT_DOCUMENT_DESIGN };
+  const defaultDesign = groupDefaultRow?.design_json
+    ? {
+        ...sharedDefaultDesign,
+        ...safeParseJson<Partial<DocumentDesign>>(groupDefaultRow.design_json, {}),
+      }
+    : sharedDefaultDesign;
   return {
+    groupCode,
     headerPresets: allPresets.filter((p) => p.type === 'header'),
     footerPresets: allPresets.filter((p) => p.type === 'footer'),
     assets: assetsRes.results.map(rowToDesignAsset),
     defaultDesign,
   };
+}
+
+async function designAssetsBelongToScope(
+  db: D1Database,
+  assetIds: Array<string | undefined>,
+  groupCode: string | null
+): Promise<boolean> {
+  for (const assetId of new Set(assetIds.filter((id): id is string => Boolean(id)))) {
+    const asset = await db
+      .prepare('SELECT group_code FROM design_assets WHERE id = ?')
+      .bind(assetId)
+      .first<{ group_code: string | null }>();
+    if (!asset || (asset.group_code !== null && asset.group_code !== groupCode)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function designPresetsBelongToScope(
+  db: D1Database,
+  presetIds: Array<string | undefined>,
+  groupCode: string | null
+): Promise<boolean> {
+  for (const presetId of new Set(presetIds.filter((id): id is string => Boolean(id)))) {
+    const preset = await db
+      .prepare('SELECT group_code FROM design_section_presets WHERE id = ?')
+      .bind(presetId)
+      .first<{ group_code: string | null }>();
+    if (!preset || (preset.group_code !== null && preset.group_code !== groupCode)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function ensureDefaultTemplatesSeeded(db: D1Database): Promise<void> {
@@ -1027,7 +1144,14 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     if (existing?.value) {
       return json({ error: 'Administrator already initialized.' }, 409);
     }
-    const body = (await request.json().catch(() => ({}))) as { password?: string };
+    const setupSecret = env.ADMIN_BOOTSTRAP_SECRET?.trim();
+    if (!setupSecret) {
+      return json({ error: 'Administrator setup is disabled until ADMIN_BOOTSTRAP_SECRET is configured.' }, 503);
+    }
+    const body = (await request.json().catch(() => ({}))) as { password?: string; setupSecret?: string };
+    if (typeof body.setupSecret !== 'string' || !timingSafeEqualStr(body.setupSecret, setupSecret)) {
+      return json({ error: 'Invalid administrator setup secret.' }, 403);
+    }
     const password = typeof body.password === 'string' ? body.password : '';
     if (password.length < 8 || password.length > 128) {
       return json({ error: 'Password must be between 8 and 128 characters.' }, 400);
@@ -1183,7 +1307,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       const resendApiKey = env.RESEND_API_KEY?.trim();
       if (resendApiKey) {
         const mailFrom = env.MAIL_FROM?.trim() || 'KCN Secretariat <official@koreancenter.net>';
-        const appOrigin = resolveSafeAppOrigin(env.APP_URL, url.origin);
+        const appOrigin = resolveSafeAppOrigin(env.APP_URL);
         const resetUrl = `${appOrigin}/#/reset-password/${encodeURIComponent(rawToken)}`;
         const html = buildPasswordResetEmailHtml({
           fullName: member.fullName,
@@ -1340,6 +1464,16 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       .bind(token)
       .run();
 
+    if (extractVerificationToken(doc.dispatches, doc.verificationToken) === token) {
+      return json({
+        token,
+        verificationOnly: true,
+        docNumber: doc.docNumber,
+        status: doc.status,
+        issuedAt: doc.issuedAt,
+        expiresAt,
+      });
+    }
     const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
     return json({
       token,
@@ -1397,6 +1531,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     }
     const doc = await loadDocumentWithVersions(db, String(record.document_id));
     if (!doc) return json({ error: 'Document no longer exists.' }, 404);
+    if (extractVerificationToken(doc.dispatches, doc.verificationToken) === token) {
+      return json({ error: 'Verification links do not permit PDF downloads.' }, 403);
+    }
     const pdfArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
     if (!pdfArchive.officialPdfKey) {
       return json({ error: 'Archived official PDF not found for this document.' }, 404);
@@ -1457,6 +1594,10 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     }
   }
   const isAdmin = user.role === 'admin';
+  const membershipRows = isAdmin ? [] : (await db.prepare(
+    'SELECT group_code, group_role, created_at FROM group_memberships WHERE member_id = ?'
+  ).bind(user.id).all<{ group_code: string; group_role: GroupRole; created_at: string }>()).results;
+  const groupRoles: GroupRoles = new Map(membershipRows.map((row) => [row.group_code, row.group_role]));
 
   if (path === '/api/auth/session' && method === 'GET') {
     const { sessionVersion: _sessionVersion, ...authUser } = user;
@@ -1577,32 +1718,47 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
   // Role-scoped D1 bootstrap snapshot (camelCase mapped)
   if (path === '/api/bootstrap' && method === 'GET') {
     await ensureDefaultTemplatesSeeded(db);
-    const [groups, membersRes, docs, tplRes, designLibrary, auditLogs, notifications, announcements] = await Promise.all([
-      loadMemberGroups(db),
-      db.prepare('SELECT * FROM members ORDER BY created_at DESC').all(),
+    const groups = await loadMemberGroups(db);
+    const designGroupCodes = isAdmin
+      ? groups.map((group) => group.code)
+      : [...groupRoles]
+          .filter(([, role]) => role === 'group_admin' || role === 'author')
+          .map(([groupCode]) => groupCode);
+    const [visibleMembers, docs, tplRes, designLibrary, scopedDesignLibraries, auditLogs, notifications, announcements] = await Promise.all([
+      loadVisibleMembers(db, user),
       loadAllDocumentsScoped(db, user),
       db.prepare('SELECT * FROM document_templates ORDER BY created_at DESC').all(),
       loadDesignLibrary(db),
+      Promise.all(designGroupCodes.map((groupCode) => loadDesignLibrary(db, groupCode, false))),
       loadScopedAuditLogs(db, user),
       loadUserNotifications(db, user.id),
       loadAnnouncements(db, user),
     ]);
-    const isMemberManager = isAdmin || user.role === 'author';
-    const members = membersRes.results.map(rowToMember).map((m) =>
-      isMemberManager || m.id === user.id || m.status === 'anonymized'
-        ? m
-        : { ...m, email: maskEmail(m.email), phone: maskPhone(m.phone) }
-    );
+    const members = await maskVisibleMembers(db, user, visibleMembers);
     return json({
       groups,
+      groupMemberships: membershipRows.map((row) => ({
+        groupCode: row.group_code,
+        memberId: user.id,
+        groupRole: row.group_role,
+        createdAt: row.created_at,
+      })),
       members,
       documents: docs,
       templates: tplRes.results.map(rowToTemplate),
       designLibrary,
+      designLibraries: Object.fromEntries(
+        scopedDesignLibraries.map((library) => [library.groupCode, library])
+      ),
       auditLogs,
       notifications,
       announcements,
     });
+  }
+
+  if (path === '/api/members' && method === 'GET') {
+    const visibleMembers = await loadVisibleMembers(db, user);
+    return json({ members: await maskVisibleMembers(db, user, visibleMembers) });
   }
 
   if (path === '/api/notifications' && method === 'GET') {
@@ -1624,6 +1780,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
   }
 
   if (path === '/api/announcements' && method === 'POST') {
+    if (user.id !== 'admin-root' && !canWriteDocuments(user, groupRoles)) {
+      return json({ error: 'Announcement author privileges required.' }, 403);
+    }
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const existingId = typeof body.id === 'string' ? body.id.trim() : '';
     const existingRow = existingId
@@ -1733,6 +1892,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
 
   const announcementDeleteMatch = /^\/api\/announcements\/([A-Za-z0-9_-]+)$/.exec(path);
   if (announcementDeleteMatch && method === 'DELETE') {
+    if (user.id !== 'admin-root' && !canWriteDocuments(user, groupRoles)) {
+      return json({ error: 'Announcement author privileges required.' }, 403);
+    }
     const id = announcementDeleteMatch[1];
     const announcement = await db.prepare('SELECT * FROM announcements WHERE id = ?').bind(id).first<Record<string, unknown>>();
     if (!announcement) return json({ error: 'Announcement not found.' }, 404);
@@ -1750,9 +1912,49 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ announcements: await loadAnnouncements(db, user) });
   }
 
-  const canManageMembers = isAdmin || user.role === 'author';
+  const canManageMembers = isAdmin;
 
-  // Member Groups: Create or Update (Admin & Author)
+  const groupApproversMatch = /^\/api\/groups\/([^/]+)\/approvers$/.exec(path);
+  if (groupApproversMatch && method === 'GET') {
+    const code = decodeURIComponent(groupApproversMatch[1]).trim().toUpperCase();
+    if (!isAdmin && !groupRoles.has(code)) return json({ error: 'Group membership required.' }, 403);
+    const approvers = await db.prepare(`SELECT DISTINCT m.id, m.full_name AS fullName
+      FROM members m LEFT JOIN group_memberships gm ON gm.member_id = m.id AND gm.group_code = ?
+      WHERE m.status = 'active' AND (m.role = 'admin' OR gm.group_role = 'approver')
+      ORDER BY m.full_name, m.id`).bind(code).all<{ id: string; fullName: string }>();
+    const reviewers = await db.prepare(`SELECT DISTINCT m.id
+      FROM members m LEFT JOIN group_memberships gm ON gm.member_id = m.id AND gm.group_code = ?
+      WHERE m.status = 'active' AND (m.role = 'admin' OR gm.group_role IN ('group_admin', 'author', 'approver'))`)
+      .bind(code).all<{ id: string }>();
+    return json({ approvers: approvers.results, reviewerIds: reviewers.results.map((row) => row.id) });
+  }
+
+  const groupSettingsMatch = /^\/api\/groups\/([^/]+)$/.exec(path);
+  if (groupSettingsMatch && method === 'GET') {
+    if (!isAdmin) return json({ error: 'Super administrator privileges required.' }, 403);
+    const code = decodeURIComponent(groupSettingsMatch[1]).trim().toUpperCase();
+    const group = await db.prepare('SELECT code, name, visibility_mode AS visibilityMode FROM member_groups WHERE code = ?')
+      .bind(code).first<{ code: string; name: string; visibilityMode: string }>();
+    if (!group) return json({ error: 'Group not found.' }, 404);
+    const selected = await db.prepare('SELECT target_member_id FROM group_visible_members WHERE group_code = ? ORDER BY target_member_id')
+      .bind(code).all<{ target_member_id: string }>();
+    return json({ group: { ...group, visibleMemberIds: selected.results.map((row) => row.target_member_id) } });
+  }
+
+  const groupMembersMatch = /^\/api\/groups\/([^/]+)\/members$/.exec(path);
+  if (groupMembersMatch && method === 'GET') {
+    const code = decodeURIComponent(groupMembersMatch[1]).trim().toUpperCase();
+    if (!isAdmin && groupRoles.get(code) !== 'group_admin') {
+      return json({ error: 'Group administrator privileges required.' }, 403);
+    }
+    const group = await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(code).first();
+    if (!group) return json({ error: 'Group not found.' }, 404);
+    const members = await db.prepare(`SELECT member_id AS memberId, group_role AS groupRole, created_at AS createdAt
+      FROM group_memberships WHERE group_code = ? ORDER BY member_id`).bind(code).all();
+    return json({ members: members.results });
+  }
+
+  // Member Groups: Create or Update
   if (path === '/api/groups' && method === 'POST') {
     if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1764,18 +1966,37 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     if (!name || name.length > 40) {
       return json({ error: '그룹명을 1~40자로 입력해 주세요.' }, 400);
     }
+    if (b.visibilityMode !== undefined && !['all', 'own_group', 'custom'].includes(String(b.visibilityMode))) {
+      return json({ error: 'Invalid group visibility mode.' }, 400);
+    }
+    if (b.visibleMemberIds !== undefined && (!Array.isArray(b.visibleMemberIds) ||
+      b.visibleMemberIds.length > 200 ||
+      b.visibleMemberIds.some((id) => typeof id !== 'string' || !id.trim()) ||
+      new Set(b.visibleMemberIds).size !== b.visibleMemberIds.length)) {
+      return json({ error: 'Visible member IDs must be unique non-empty strings (maximum 200).' }, 400);
+    }
+    if (Array.isArray(b.visibleMemberIds)) {
+      for (const id of b.visibleMemberIds) {
+        const member = await db.prepare('SELECT id FROM members WHERE id = ?').bind(id).first();
+        if (!member) return json({ error: 'One or more visible members do not exist.' }, 400);
+      }
+    }
     const groups = await loadMemberGroups(db);
     const existingIdx = groups.findIndex((g) => g.code === code);
-    if (existingIdx >= 0) {
-      groups[existingIdx] = { code, name };
-      await db
-        .prepare('UPDATE members SET branch_name = ?, updated_at = ? WHERE branch_code = ?')
-        .bind(name, new Date().toISOString(), code)
-        .run();
-    } else {
-      groups.push({ code, name });
+    const statements = [
+      db.prepare(`INSERT INTO member_groups (code, name, visibility_mode) VALUES (?, ?, ?)
+        ON CONFLICT(code) DO UPDATE SET name = excluded.name, visibility_mode = COALESCE(?, member_groups.visibility_mode)`)
+        .bind(code, name, b.visibilityMode ?? 'own_group', b.visibilityMode ?? null),
+      db.prepare('UPDATE members SET branch_name = ?, updated_at = ? WHERE branch_code = ?')
+        .bind(name, new Date().toISOString(), code),
+    ];
+    if (Array.isArray(b.visibleMemberIds)) {
+      statements.push(db.prepare('DELETE FROM group_visible_members WHERE group_code = ?').bind(code));
+      for (const id of b.visibleMemberIds) {
+        statements.push(db.prepare('INSERT INTO group_visible_members (group_code, target_member_id) VALUES (?, ?)').bind(code, id));
+      }
     }
-    await saveMemberGroups(db, groups);
+    await db.batch(statements);
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'group_updated',
@@ -1783,10 +2004,10 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       detail: `${existingIdx >= 0 ? 'Updated' : 'Created'} member group ${code} (${name})`,
       jurisdiction: 'GLOBAL',
     });
-    return json({ groups, group: { code, name } }, existingIdx >= 0 ? 200 : 201);
+    return json({ groups: await loadMemberGroups(db), group: { code, name } }, existingIdx >= 0 ? 200 : 201);
   }
 
-  // Member Groups: Delete (Admin & Author, unused only)
+  // Member Groups: Delete (unused only)
   const groupDeleteMatch = /^\/api\/groups\/([^/]+)$/.exec(path);
   if (groupDeleteMatch && method === 'DELETE') {
     if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
@@ -1800,14 +2021,14 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       return json({ error: '회원 그룹을 찾을 수 없습니다.' }, 404);
     }
     const activeAssigned = await db
-      .prepare("SELECT id FROM members WHERE branch_code = ? AND status != 'anonymized' LIMIT 1")
+      .prepare("SELECT m.id FROM group_memberships gm JOIN members m ON m.id = gm.member_id WHERE gm.group_code = ? AND m.status != 'anonymized' LIMIT 1")
       .bind(code)
       .first();
     if (activeAssigned) {
       return json({ error: '소속 회원이 있는 그룹은 삭제할 수 없습니다.' }, 409);
     }
     const [removed] = groups.splice(idx, 1);
-    await saveMemberGroups(db, groups);
+    await db.prepare('DELETE FROM member_groups WHERE code = ?').bind(code).run();
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'group_deleted',
@@ -1816,6 +2037,38 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       jurisdiction: 'GLOBAL',
     });
     return json({ groups });
+  }
+
+  const membershipMatch = /^\/api\/groups\/([^/]+)\/members\/([^/]+)$/.exec(path);
+  if (membershipMatch && (method === 'PUT' || method === 'DELETE')) {
+    const code = decodeURIComponent(membershipMatch[1]).trim().toUpperCase();
+    const memberId = decodeURIComponent(membershipMatch[2]).trim();
+    if (!isAdmin && groupRoles.get(code) !== 'group_admin') {
+      return json({ error: 'Group administrator privileges required.' }, 403);
+    }
+    const group = await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(code).first();
+    const member = await db.prepare("SELECT id, role FROM members WHERE id = ? AND status = 'active'")
+      .bind(memberId).first<{ id: string; role: MemberRole }>();
+    if (!group || !member) return json({ error: 'Group or active member not found.' }, 404);
+    const existing = await db.prepare('SELECT group_role FROM group_memberships WHERE group_code = ? AND member_id = ?')
+      .bind(code, memberId).first<{ group_role: GroupRole }>();
+    if (!isAdmin && (member.role === 'admin' || existing?.group_role === 'group_admin')) {
+      return json({ error: 'Only a super administrator can manage this membership.' }, 403);
+    }
+    if (method === 'DELETE') {
+      await db.prepare('DELETE FROM group_memberships WHERE group_code = ? AND member_id = ?').bind(code, memberId).run();
+    } else {
+      const body = await request.json() as { groupRole?: unknown };
+      const role = body.groupRole;
+      if (role !== 'group_admin' && role !== 'approver' && role !== 'author' && role !== 'viewer') {
+        return json({ error: 'Invalid group role.' }, 400);
+      }
+      if (!isAdmin && role === 'group_admin') return json({ error: 'Only a super administrator can assign group administrators.' }, 403);
+      await db.prepare(`INSERT INTO group_memberships (group_code, member_id, group_role, created_at)
+        VALUES (?, ?, ?, ?) ON CONFLICT(group_code, member_id) DO UPDATE SET group_role = excluded.group_role`)
+        .bind(code, memberId, role, new Date().toISOString()).run();
+    }
+    return json({ ok: true });
   }
 
   // Members: Create & issue one-time password (Admin & Author; only Admin can create Admin accounts)
@@ -1854,6 +2107,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
 
     const currentGroups = await loadMemberGroups(db);
     const matchedGroup = currentGroups.find((g) => g.code === branchCode);
+    if (!matchedGroup) return json({ error: 'Member group not found.' }, 400);
     const resolvedGroupName = matchedGroup?.name || branchName;
 
     const member: Member = {
@@ -1911,6 +2165,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       )
       .run();
 
+    await db.prepare('INSERT INTO group_memberships (group_code, member_id, group_role, created_at) VALUES (?, ?, ?, ?)')
+      .bind(branchCode, member.id, requestedRole === 'approver' ? 'approver' : requestedRole === 'author' ? 'author' : 'viewer', now)
+      .run();
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'member_created',
@@ -2035,7 +2292,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     for (const docId of ids) {
       const doc = await loadDocumentWithVersions(db, docId);
       if (doc) {
-        if (!canMutateDocument(doc, user)) {
+        if (!canMutateDocument(doc, user, groupRoles)) {
           return json({ error: 'You do not have permission to modify one or more selected documents.' }, 403);
         }
         affectedDocs.push(doc);
@@ -2079,7 +2336,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const docId = decodeURIComponent(documentAccessMatch[1]);
     const doc = await loadDocumentWithVersions(db, docId);
     if (!doc) return json({ error: 'Document not found.' }, 404);
-    if (!canMutateDocument(doc, user)) {
+    if (!canMutateDocument(doc, user, groupRoles)) {
       return json({ error: 'Only the document owner or an administrator can manage access.' }, 403);
     }
 
@@ -2139,6 +2396,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     }
 
     if (method === 'POST') {
+      if (!isAdmin && !['group_admin', 'author', 'approver'].includes(groupRoles.get(doc.branchCode) ?? '')) {
+        return json({ error: 'Group review privileges required.' }, 403);
+      }
       if (!['draft', 'pending_approval', 'rejected'].includes(doc.status)) {
         return json({ error: 'Review items can only be added before a document is issued.' }, 409);
       }
@@ -2149,9 +2409,6 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       if (!text || text.length > 4000) return json({ error: 'Review text must be between 1 and 4000 characters.' }, 400);
       if (!['comment', 'suggestion', 'task', 'reply'].includes(String(kind))) {
         return json({ error: 'Unsupported review item type.' }, 400);
-      }
-      if ((kind === 'task' || kind === 'suggestion') && !canWriteDocuments(user)) {
-        return json({ error: 'Only document authors and approvers can create tasks or suggestions.' }, 403);
       }
       if ((kind === 'reply') !== Boolean(parentItemId)) {
         return json({ error: 'Replies must reference a parent review item.' }, 400);
@@ -2197,14 +2454,12 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           return json({ error: 'Every assignee or mentioned member must be active and have document access.' }, 400);
         }
       }
-      if (assignedTo && kind === 'task' && !canWriteDocuments(user)) {
-        return json({ error: 'Tasks can only be assigned by document authors and approvers.' }, 403);
-      }
       if (
         assignedTo &&
-        !['admin', 'approver', 'author'].includes(
-          String((await db.prepare('SELECT role FROM members WHERE id = ?').bind(assignedTo).first<{ role: string }>())?.role ?? '')
-        )
+        !(await db.prepare(`SELECT m.id FROM members m LEFT JOIN group_memberships gm
+          ON gm.member_id = m.id AND gm.group_code = ? WHERE m.id = ?
+          AND (m.role = 'admin' OR gm.group_role IN ('group_admin', 'approver', 'author'))`)
+          .bind(doc.branchCode, assignedTo).first())
       ) {
         return json({ error: 'Tasks can only be assigned to authors, approvers, or administrators.' }, 400);
       }
@@ -2317,6 +2572,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const doc = await loadDocumentWithVersions(db, docId);
     if (!doc) return json({ error: 'Document not found.' }, 404);
     if (!canAccessDocument(doc, user)) return json({ error: 'You do not have access to this document.' }, 403);
+    if (!isAdmin && !['group_admin', 'author', 'approver'].includes(groupRoles.get(doc.branchCode) ?? '')) {
+      return json({ error: 'Group review privileges required.' }, 403);
+    }
     const itemRow = await db
       .prepare('SELECT * FROM document_review_items WHERE id = ? AND document_id = ?')
       .bind(itemId, doc.id)
@@ -2362,18 +2620,14 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
   }
 
   if (path === '/api/translate' && method === 'POST') {
-    if (!canWriteDocuments(user)) return json({ error: 'Document author or higher role is required.' }, 403);
+    if (!canWriteDocuments(user, groupRoles)) return json({ error: 'Document author or higher role is required.' }, 403);
     return json({ error: 'Translation service is not configured. Draft translations manually.' }, 503);
   }
 
   // Documents: Create or Update
   if (path === '/api/documents' && method === 'POST') {
-    if (!canWriteDocuments(user)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const now = new Date().toISOString();
-    const branchCode = String(b.branchCode || user.branchCode || 'HQ').toUpperCase().slice(0, 6);
     const existingId = typeof b.id === 'string' && b.id.trim() ? b.id.trim() : null;
     if (b.id !== undefined && !existingId) {
       return json({ error: 'Document ID must be a non-empty string.' }, 400);
@@ -2382,6 +2636,12 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     if (existingId && !prev) {
       return json({ error: 'Document not found.' }, 404);
     }
+    const branchCode = String(b.branchCode || prev?.branchCode || user.branchCode || 'HQ').toUpperCase().slice(0, 10);
+    if (!canWriteGroup(user, groupRoles, branchCode)) {
+      return json({ error: 'Document author privileges required for this group.' }, 403);
+    }
+    const attachments = await validateAttachments(db, b.attachments === undefined ? prev?.attachments ?? [] : b.attachments, user, existingId);
+    if (!attachments) return json({ error: 'One or more attachments are not authorized.' }, 403);
     let languages: ReturnType<typeof languagesForSave>;
     try {
       languages = languagesForSave(b, prev ?? undefined);
@@ -2392,7 +2652,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const title = defaultContent.title;
 
     if (prev) {
-      if (!canMutateDocument(prev, user)) {
+      if (!canMutateDocument(prev, user, groupRoles)) {
         return json({ error: 'You do not have permission to edit this document.' }, 403);
       }
       if (!isDocumentEditable(prev.status)) {
@@ -2420,7 +2680,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         b.status === 'draft' || b.status === 'pending_approval' ? b.status : prev.status;
 
       const approverRows = await db
-        .prepare("SELECT id, full_name, role, status FROM members WHERE role IN ('admin', 'approver')")
+        .prepare("SELECT m.id, m.full_name, CASE WHEN m.role = 'admin' THEN 'admin' ELSE 'approver' END AS role, m.status FROM members m LEFT JOIN group_memberships gm ON gm.member_id = m.id AND gm.group_code = ? WHERE m.role = 'admin' OR gm.group_role = 'approver'")
+        .bind(branchCode)
         .all<{ id: string; full_name: string; role: MemberRole; status: MemberStatus }>();
       const eligibleApprovers = approverRows.results.map((r) => ({
         id: r.id,
@@ -2450,12 +2711,10 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         securityLevel: (b.securityLevel || prev.securityLevel) as SecurityLevel,
         status: requestedStatus,
         design: sanitizeDocumentDesign(b.design as Partial<DocumentDesign> | undefined, prev.design),
-        approvalSteps: Array.isArray(b.approvalSteps)
-          ? sanitizeSubmittedApprovalSteps(b.approvalSteps, eligibleApprovers)
+        approvalSteps: Array.isArray(b.approvalSteps) || branchCode !== prev.branchCode
+          ? sanitizeSubmittedApprovalSteps(b.approvalSteps ?? prev.approvalSteps, eligibleApprovers)
           : prev.approvalSteps,
-        attachments: Array.isArray(b.attachments)
-          ? (b.attachments as AttachmentRef[])
-          : prev.attachments,
+        attachments,
         versions: existingVersions,
         updatedAt: now,
       };
@@ -2467,7 +2726,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         changeSummary: diff.summary,
       });
 
-      await db
+      const save = db
         .prepare(
           `UPDATE official_documents
            SET doc_number = ?, branch_code = ?, category = ?, title = ?,
@@ -2476,7 +2735,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
                body_html = ?, security_level = ?, status = ?, design_json = ?,
                approval_steps_json = ?, attachments_json = ?, tags_json = ?, updated_at = ?,
                default_lang = ?, title_ko = ?, content_ko = ?, title_en = ?, content_en = ?, title_id = ?, content_id = ?
-           WHERE id = ?`
+           WHERE id = ? AND ${attachmentOwnershipGuard}`
         )
         .bind(
           updated.docNumber,
@@ -2499,10 +2758,13 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           JSON.stringify(updated.tags ?? []),
           updated.updatedAt,
           ...languageColumnValues(updated),
-          updated.id
-        )
-        .run();
-
+          updated.id,
+          JSON.stringify(attachments),
+          updated.id,
+          user.id
+        );
+      const [saved] = await db.batch([save, ...attachmentClaims(db, attachments, updated.id, user.id)]);
+      if (!saved.meta?.changes) return json({ error: 'One or more attachments are not authorized.' }, 403);
       await insertVersionSnapshot(db, updated.id, snapshot);
       updated.versions = [snapshot, ...existingVersions].slice(0, 50);
       if (prev.status !== 'pending_approval' && updated.status === 'pending_approval') {
@@ -2531,7 +2793,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           });
 
     const approverRows = await db
-      .prepare("SELECT id, full_name, role, status FROM members WHERE role IN ('admin', 'approver')")
+      .prepare("SELECT m.id, m.full_name, CASE WHEN m.role = 'admin' THEN 'admin' ELSE 'approver' END AS role, m.status FROM members m LEFT JOIN group_memberships gm ON gm.member_id = m.id AND gm.group_code = ? WHERE m.role = 'admin' OR gm.group_role = 'approver'")
+      .bind(branchCode)
       .all<{ id: string; full_name: string; role: MemberRole; status: MemberStatus }>();
     const eligibleApprovers = approverRows.results.map((r) => ({
       id: r.id,
@@ -2561,7 +2824,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       status: b.status === 'pending_approval' ? 'pending_approval' : 'draft',
       design: sanitizeDocumentDesign(b.design as Partial<DocumentDesign> | undefined, DEFAULT_DESIGN),
       approvalSteps: sanitizeSubmittedApprovalSteps(b.approvalSteps, eligibleApprovers),
-      attachments: Array.isArray(b.attachments) ? (b.attachments as AttachmentRef[]) : [],
+      attachments,
       dispatches: [],
       versions: [],
       createdBy: user.loginId,
@@ -2577,7 +2840,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     });
     created.versions = [initialSnapshot];
 
-    await db
+    const save = db
       .prepare(
         `INSERT INTO official_documents (
           id, doc_number, branch_code, direction, category, title,
@@ -2586,7 +2849,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           design_json, approval_steps_json, attachments_json, dispatches_json,
           created_by, created_at, updated_at, issued_at, tags_json,
           default_lang, title_ko, content_ko, title_en, content_en, title_id, content_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${attachmentOwnershipGuard}`
       )
       .bind(
         created.id,
@@ -2614,10 +2878,13 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         created.updatedAt,
         null,
         JSON.stringify(created.tags ?? []),
-        ...languageColumnValues(created)
-      )
-      .run();
-
+        ...languageColumnValues(created),
+        JSON.stringify(attachments),
+        created.id,
+        user.id
+      );
+    const [saved] = await db.batch([save, ...attachmentClaims(db, attachments, created.id, user.id)]);
+    if (!saved.meta?.changes) return json({ error: 'One or more attachments are not authorized.' }, 403);
     await insertVersionSnapshot(db, created.id, initialSnapshot);
     if (created.status === 'pending_approval') {
       const firstApprover = created.approvalSteps.find((step) => step.status === 'pending');
@@ -2641,7 +2908,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const versionId = decodeURIComponent(revertMatch[2]);
     const doc = await loadDocumentWithVersions(db, docId);
     if (!doc) return json({ error: 'Document not found.' }, 404);
-    if (!canMutateDocument(doc, user)) {
+    if (!canMutateDocument(doc, user, groupRoles)) {
       return json({ error: 'You do not have permission to revert this document.' }, 403);
     }
     if (!isDocumentEditable(doc.status)) {
@@ -2705,6 +2972,12 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const docId = decodeURIComponent(approvalMatch[1]);
     const doc = await loadDocumentWithVersions(db, docId);
     if (!doc) return json({ error: 'Document not found.' }, 404);
+    if (doc.status !== 'pending_approval') {
+      return json({ error: 'Only documents awaiting approval can be approved or rejected.' }, 409);
+    }
+    if (!isAdmin && groupRoles.get(doc.branchCode) !== 'approver') {
+      return json({ error: 'Group approver privileges required.' }, 403);
+    }
 
     const b = (await request.json().catch(() => ({}))) as { decision?: string; comment?: string };
     const decision = b.decision === 'rejected' ? 'rejected' : 'approved';
@@ -2713,7 +2986,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const result = applyApprovalDecision({
       steps: doc.approvalSteps,
       actorId: user.id,
-      actorRole: user.role,
+      actorRole: isAdmin ? 'admin' : 'approver',
       decision,
       comment,
       actedAtIso: now,
@@ -2808,7 +3081,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const docId = decodeURIComponent(dispatchMatch[1]);
     const doc = await loadDocumentWithVersions(db, docId);
     if (!doc) return json({ error: 'Document not found.' }, 404);
-    if (!canMutateDocument(doc, user)) {
+    if (!canMutateDocument(doc, user, groupRoles)) {
       return json({ error: 'You do not have permission to dispatch this document.' }, 403);
     }
     if (!isDocumentDispatchable(doc.status)) {
@@ -2877,9 +3150,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       const target = String(b.target || doc.recipientEmail || doc.recipientOrg || 'All Recipients').trim();
       const safeFileName = `${sanitizePdfPathSegment(doc.docNumber, 'official-document')}.pdf`;
       const existingArchive = extractOfficialPdfArchive(doc.dispatches, doc.officialPdfKey, doc.officialPdfSha256);
-      let officialPdfKey = existingArchive.officialPdfKey;
-      let officialPdfSha256 = existingArchive.officialPdfSha256;
-      let attachmentBase64: string | undefined;
+      const officialPdfKey = existingArchive.officialPdfKey;
+      const officialPdfSha256 = existingArchive.officialPdfSha256;
       let deliveryMode: 'resend' | 'simulated' | undefined;
       let recordStatus: DispatchRecord['status'] = 'delivered';
 
@@ -2889,57 +3161,11 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         }
 
         const rawPdfBase64 = typeof b.pdfBase64 === 'string' ? b.pdfBase64.trim() : '';
-        if (rawPdfBase64) {
-          if (rawPdfBase64.length > MAX_OFFICIAL_PDF_BASE64_LENGTH) {
-            return json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' }, 413);
-          }
-          let pdfBytes: Uint8Array;
-          try {
-            pdfBytes = Uint8Array.from(atob(rawPdfBase64), (c) => c.charCodeAt(0));
-          } catch {
-            return json({ error: '유효하지 않은 PDF Base64 데이터입니다.' }, 400);
-          }
-          if (pdfBytes.byteLength > MAX_OFFICIAL_PDF_BYTES) {
-            return json({ error: 'PDF 파일 크기가 5MB 제한을 초과했습니다.' }, 413);
-          }
-          if (!isValidPdfBytes(pdfBytes)) {
-            return json({ error: '올바른 PDF 형식의 파일만 보관 및 발송할 수 있습니다.' }, 400);
-          }
-          const digestBuf = await crypto.subtle.digest('SHA-256', pdfBytes.buffer as ArrayBuffer);
-          const computedSha256 = toHex(new Uint8Array(digestBuf));
-          const clientSha256 = typeof b.pdfSha256 === 'string' ? b.pdfSha256.trim().toLowerCase() : '';
-          if (clientSha256 && (!isValidSha256Hex(clientSha256) || clientSha256 !== computedSha256)) {
-            return json({ error: 'PDF SHA-256 무결성 해시가 일치하지 않습니다.' }, 400);
-          }
-
-          if (!officialPdfKey) {
-            const archiveKey = buildOfficialPdfKey(doc.id, doc.docNumber);
-            if (env.R2_DOCS) {
-              await env.R2_DOCS.put(archiveKey, pdfBytes.buffer as ArrayBuffer, {
-                httpMetadata: { contentType: 'application/pdf' },
-              });
-            }
-            officialPdfKey = archiveKey;
-            officialPdfSha256 = computedSha256;
-          }
-          attachmentBase64 = rawPdfBase64;
+        if (rawPdfBase64 || officialPdfKey) {
+          return json({ error: 'Sending client-supplied official PDFs is disabled until trusted PDF generation is available.' }, 503);
         }
-
-        if (!attachmentBase64 && officialPdfKey && env.R2_DOCS) {
-          const existingObj = await env.R2_DOCS.get(officialPdfKey);
-          if (existingObj) {
-            const buf = new Uint8Array(await new Response(existingObj.body).arrayBuffer());
-            let binary = '';
-            const chunkSize = 0x8000;
-            for (let i = 0; i < buf.length; i += chunkSize) {
-              binary += String.fromCharCode(...buf.subarray(i, i + chunkSize));
-            }
-            attachmentBase64 = btoa(binary);
-          }
-        }
-
         const verificationToken = extractVerificationToken(doc.dispatches, doc.verificationToken);
-        const appOrigin = resolveSafeAppOrigin(env.APP_URL, new URL(request.url).origin);
+        const appOrigin = resolveSafeAppOrigin(env.APP_URL);
         const verificationUrl = verificationToken
           ? `${appOrigin}/#/share/${encodeURIComponent(verificationToken)}`
           : undefined;
@@ -2970,9 +3196,6 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
               to: [target],
               subject: `[공문] ${doc.title} (${doc.docNumber})`,
               html: emailHtml,
-              ...(attachmentBase64
-                ? { attachments: [{ filename: safeFileName, content: attachmentBase64 }] }
-                : {}),
             }),
           });
           if (!resendRes.ok) {
@@ -3079,7 +3302,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
 
   // Templates: Create
   if (path === '/api/templates' && method === 'POST') {
-    if (!canWriteDocuments(user)) {
+    if (!canWriteDocuments(user, groupRoles)) {
       return json({ error: 'Document author or higher role is required.' }, 403);
     }
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -3136,12 +3359,18 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
 
   // --- Official Document Design Studio APIs (D1) ---
   if (path === '/api/design/presets' && method === 'POST') {
-    if (!canWriteDocuments(user)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const type = b.type === 'footer' ? 'footer' : b.type === 'header' ? 'header' : null;
     if (!type) return json({ error: 'Preset type must be "header" or "footer".' }, 400);
+    const groupCode = typeof b.groupCode === 'string' && b.groupCode.trim()
+      ? b.groupCode.trim().slice(0, 80)
+      : null;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: 'Group administrator or Super Admin privileges required.' }, 403);
+    }
+    if (groupCode && !(await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(groupCode).first())) {
+      return json({ error: 'Design group not found.' }, 404);
+    }
     const name = String(b.name || '').trim().slice(0, 80);
     if (!name) return json({ error: '프리셋 이름을 입력해 주세요.' }, 400);
     const description = String(b.description || '').trim().slice(0, 200);
@@ -3157,13 +3386,21 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const now = new Date().toISOString();
 
     await ensureDesignTables(db);
+    if (!(await designAssetsBelongToScope(db, [logoAssetId], groupCode))) {
+      return json({ error: 'Preset references an asset outside this design library.' }, 400);
+    }
     const requestedId = typeof b.id === 'string' && b.id.trim() ? b.id.trim() : '';
     const existing = requestedId
-      ? await db.prepare('SELECT * FROM design_section_presets WHERE id = ? AND type = ?').bind(requestedId, type).first()
+      ? await db.prepare('SELECT * FROM design_section_presets WHERE id = ? AND type = ?').bind(requestedId, type).first<Record<string, unknown>>()
       : null;
+    if (existing && (typeof existing.group_code === 'string' ? existing.group_code : null) !== groupCode) {
+      return json({ error: 'Preset not found in this design library.' }, 404);
+    }
 
     if (isDefault) {
-      await db.prepare('UPDATE design_section_presets SET is_default = 0 WHERE type = ?').bind(type).run();
+      await db.prepare(
+        'UPDATE design_section_presets SET is_default = 0 WHERE type = ? AND group_code IS ?'
+      ).bind(type, groupCode).run();
     }
 
     let saved: DesignSectionPreset;
@@ -3174,12 +3411,13 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         name,
         description,
         html,
+        groupCode,
         logoAssetId,
         logoUrl,
         logoPosition,
         logoHeightPx,
         showDivider,
-        isDefault: isDefault || Boolean(prev.isDefault),
+        isDefault,
         updatedAt: now,
       };
       await db
@@ -3187,7 +3425,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           `UPDATE design_section_presets
            SET name = ?, description = ?, html = ?, logo_asset_id = ?, logo_url = ?,
                logo_position = ?, logo_height_px = ?, show_divider = ?, is_default = ?, updated_at = ?
-           WHERE id = ?`
+           WHERE id = ? AND group_code IS ?`
         )
         .bind(
           saved.name,
@@ -3200,7 +3438,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           saved.showDivider ? 1 : 0,
           saved.isDefault ? 1 : 0,
           saved.updatedAt,
-          saved.id
+          saved.id,
+          groupCode
         )
         .run();
     } else {
@@ -3211,6 +3450,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         name,
         description,
         html,
+        groupCode,
         logoAssetId,
         logoUrl,
         logoPosition,
@@ -3224,10 +3464,10 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       await db
         .prepare(
           `INSERT INTO design_section_presets (
-            id, type, name, description, html, logo_asset_id, logo_url,
+            id, type, name, description, html, logo_asset_id, logo_url, group_code,
             logo_position, logo_height_px, show_divider, is_default,
             created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           saved.id,
@@ -3237,6 +3477,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           saved.html,
           saved.logoAssetId ?? null,
           saved.logoUrl ?? null,
+          saved.groupCode ?? null,
           saved.logoPosition ?? 'left',
           saved.logoHeightPx ?? 48,
           saved.showDivider ? 1 : 0,
@@ -3252,42 +3493,50 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: saved.id,
-      detail: `${existing ? 'Updated' : 'Created'} ${type} preset "${saved.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}${existing ? 'Updated' : 'Created'} ${type} preset "${saved.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ preset: saved, designLibrary }, existing ? 200 : 201);
   }
 
   const presetDeleteMatch = /^\/api\/design\/presets\/([^/]+)$/.exec(path);
   if (presetDeleteMatch && method === 'DELETE') {
-    if (!canWriteDocuments(user)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const presetId = decodeURIComponent(presetDeleteMatch[1]);
     await ensureDesignTables(db);
     const existing = await db
-      .prepare('SELECT id, name, type FROM design_section_presets WHERE id = ?')
+      .prepare('SELECT id, name, type, group_code FROM design_section_presets WHERE id = ?')
       .bind(presetId)
-      .first<{ id: string; name: string; type: string }>();
+      .first<{ id: string; name: string; type: string; group_code: string | null }>();
     if (!existing) return json({ error: '프리셋을 찾을 수 없습니다.' }, 404);
-    await db.prepare('DELETE FROM design_section_presets WHERE id = ?').bind(presetId).run();
+    const groupCode = existing.group_code;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: '프리셋을 찾을 수 없습니다.' }, 404);
+    }
+    await db.prepare('DELETE FROM design_section_presets WHERE id = ? AND group_code IS ?')
+      .bind(presetId, groupCode).run();
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: presetId,
-      detail: `Deleted ${existing.type} preset "${existing.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}Deleted ${existing.type} preset "${existing.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ designLibrary });
   }
 
   if (path === '/api/design/assets' && method === 'POST') {
-    if (!canWriteDocuments(user)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const groupCode = typeof b.groupCode === 'string' && b.groupCode.trim()
+      ? b.groupCode.trim().slice(0, 80)
+      : null;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: 'Group administrator or Super Admin privileges required.' }, 403);
+    }
+    if (groupCode && !(await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(groupCode).first())) {
+      return json({ error: 'Design group not found.' }, 404);
+    }
     const name = String(b.name || '').trim().slice(0, 80);
     const category = normalizeAssetCategory(b.category);
     const dataUrl = typeof b.dataUrl === 'string' ? b.dataUrl.trim() : '';
@@ -3303,6 +3552,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     await ensureDesignTables(db);
     const asset: DesignAsset = {
       id: `ast-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+      groupCode,
       name,
       category,
       dataUrl,
@@ -3314,7 +3564,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     };
     await db
       .prepare(
-        'INSERT INTO design_assets (id, name, category, data_url, mime_type, width, height, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO design_assets (id, name, category, data_url, mime_type, width, height, group_code, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
       .bind(
         asset.id,
@@ -3324,6 +3574,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         asset.mimeType,
         asset.width ?? null,
         asset.height ?? null,
+        asset.groupCode ?? null,
         asset.createdBy,
         asset.createdAt
       )
@@ -3332,72 +3583,107 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: asset.id,
-      detail: `Uploaded ${asset.category} image asset "${asset.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}Uploaded ${asset.category} image asset "${asset.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ asset, designLibrary }, 201);
   }
 
   const assetDeleteMatch = /^\/api\/design\/assets\/([^/]+)$/.exec(path);
   if (assetDeleteMatch && method === 'DELETE') {
-    if (!canWriteDocuments(user)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const assetId = decodeURIComponent(assetDeleteMatch[1]);
     await ensureDesignTables(db);
     const existing = await db
-      .prepare('SELECT id, name, category FROM design_assets WHERE id = ?')
+      .prepare('SELECT id, name, category, group_code FROM design_assets WHERE id = ?')
       .bind(assetId)
-      .first<{ id: string; name: string; category: string }>();
+      .first<{ id: string; name: string; category: string; group_code: string | null }>();
     if (!existing) return json({ error: '이미지를 찾을 수 없습니다.' }, 404);
-    await db.prepare('DELETE FROM design_assets WHERE id = ?').bind(assetId).run();
+    const groupCode = existing.group_code;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: '이미지를 찾을 수 없습니다.' }, 404);
+    }
+    await db.prepare('DELETE FROM design_assets WHERE id = ? AND group_code IS ?')
+      .bind(assetId, groupCode).run();
     await db
-      .prepare('UPDATE design_section_presets SET logo_asset_id = NULL, logo_url = NULL WHERE logo_asset_id = ?')
-      .bind(assetId)
+      .prepare('UPDATE design_section_presets SET logo_asset_id = NULL, logo_url = NULL WHERE logo_asset_id = ? AND group_code IS ?')
+      .bind(assetId, groupCode)
       .run();
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: assetId,
-      detail: `Deleted ${existing.category} image asset "${existing.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}Deleted ${existing.category} image asset "${existing.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ designLibrary });
   }
 
   if (path === '/api/design/defaults' && method === 'POST') {
-    if (!canWriteDocuments(user)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
+    const body = (await request.json().catch(() => ({}))) as {
+      design?: Partial<DocumentDesign>;
+      groupCode?: string | null;
+    };
+    const groupCode = typeof body.groupCode === 'string' && body.groupCode.trim()
+      ? body.groupCode.trim().slice(0, 80)
+      : null;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: 'Group administrator or Super Admin privileges required.' }, 403);
     }
-    const body = (await request.json().catch(() => ({}))) as { design?: Partial<DocumentDesign> };
+    if (groupCode && !(await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(groupCode).first())) {
+      return json({ error: 'Design group not found.' }, 404);
+    }
     const b = (body.design ?? body ?? {}) as Partial<DocumentDesign>;
-    const currentLib = await loadDesignLibrary(db);
+    const currentLib = await loadDesignLibrary(db, groupCode);
     const next = sanitizeDocumentDesign(b, {
       ...DEFAULT_DOCUMENT_DESIGN,
       ...currentLib.defaultDesign,
     });
-    await db
-      .prepare(
-        "INSERT INTO system_config (key, value, updated_at) VALUES ('default_document_design', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
-      )
-      .bind(JSON.stringify(next), new Date().toISOString())
-      .run();
+    if (!(await designAssetsBelongToScope(
+      db,
+      [next.sealAssetId, next.backgroundAssetId],
+      groupCode
+    )) || !(await designPresetsBelongToScope(
+      db,
+      [next.headerPresetId, next.footerPresetId],
+      groupCode
+    ))) {
+      return json({ error: 'Design references an asset or preset outside this design library.' }, 400);
+    }
+    const updatedAt = new Date().toISOString();
+    if (groupCode) {
+      await db
+        .prepare(
+          `INSERT INTO group_design_defaults (group_code, design_json, updated_by, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(group_code) DO UPDATE SET
+             design_json = excluded.design_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+        )
+        .bind(groupCode, JSON.stringify(next), user.loginId, updatedAt)
+        .run();
+    } else {
+      await db
+        .prepare(
+          "INSERT INTO system_config (key, value, updated_at) VALUES ('default_document_design', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        )
+        .bind(JSON.stringify(next), updatedAt)
+        .run();
+    }
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'design_updated',
-      targetId: 'default-design',
-      detail: 'Updated default official document design configuration',
+      targetId: groupCode ? `default-design:${groupCode}` : 'default-design',
+      detail: `Updated ${groupCode ? `${groupCode} group` : 'shared'} default official document design configuration`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ designLibrary });
   }
 
   // R2 Upload (5MB max payload)
   if (path === '/api/r2/upload' && method === 'POST') {
-    if (!canWriteDocuments(user)) {
+    if (!isAdmin && ![...groupRoles.values()].some((role) => role === 'author' || role === 'group_admin')) {
       return json({ error: 'Document author or higher role is required.' }, 403);
     }
     if (!env.R2_DOCS) {
@@ -3427,13 +3713,16 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     await env.R2_DOCS.put(key, raw.buffer as ArrayBuffer, {
       httpMetadata: { contentType: safeContentType },
     });
+    const uploadedAt = new Date().toISOString();
+    await db.prepare('INSERT INTO attachment_ownership (r2_key, document_id, uploaded_by, created_at) VALUES (?, NULL, ?, ?)')
+      .bind(key, user.id, uploadedAt).run();
     return json(
       {
         key,
         fileName: safeName,
         sizeBytes: raw.byteLength,
         contentType: safeContentType,
-        uploadedAt: new Date().toISOString(),
+        uploadedAt,
       },
       201
     );
@@ -3446,10 +3735,16 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     }
     const key = path.slice('/api/r2/'.length);
     if (!/^[a-zA-Z0-9._-]+$/.test(key)) return json({ error: 'Invalid key.' }, 400);
-    if (user.role !== 'admin') {
-      const docRows = await db.prepare('SELECT * FROM official_documents').all<Record<string, unknown>>();
-      const allDocs = docRows.results.map((r) => rowToDocument(r));
-      if (!canDownloadR2Attachment(key, user, allDocs, canAccessDocument)) {
+    const owner = await db.prepare('SELECT document_id, uploaded_by FROM attachment_ownership WHERE r2_key = ?')
+      .bind(key).first<{ document_id: string | null; uploaded_by: string | null }>();
+    if (!owner) return json({ error: 'Attachment ownership is unavailable.' }, 403);
+    if (!isAdmin) {
+      const pendingUpload = owner.document_id === null && owner.uploaded_by === user.id;
+      const docRow = owner.document_id
+        ? await db.prepare('SELECT * FROM official_documents WHERE id = ?').bind(owner.document_id).first<Record<string, unknown>>()
+        : null;
+      const doc = docRow ? rowToDocument(docRow) : null;
+      if (!pendingUpload && !(doc && doc.attachments.some((attachment) => attachment.key === key) && canAccessDocument(doc, user))) {
         return json({ error: 'You do not have permission to access this attachment.' }, 403);
       }
     }

@@ -54,6 +54,7 @@ import {
 } from './i18n/translations';
 import { apiClient, hasAuthToken, setAuthToken } from './lib/apiClient';
 import { localDb } from './lib/localDb';
+import { canMutateDocument, canWriteGroup } from './utils/groupPermissions';
 import type {
   Announcement,
   AnnouncementInput,
@@ -63,6 +64,8 @@ import type {
   DesignSectionPreset,
   DocumentDesign,
   DocumentTemplate,
+  GroupMembership,
+  GroupSettings,
   Jurisdiction,
   Locale,
   Member,
@@ -111,6 +114,7 @@ export default function App() {
   const [groups, setGroups] = useState<MemberGroup[]>(() =>
     DEFAULT_MEMBER_GROUPS.map((g) => ({ ...g }))
   );
+  const [groupMemberships, setGroupMemberships] = useState<GroupMembership[]>([]);
   const [documents, setDocuments] = useState<OfficialDocument[]>([]);
   const [templates, setTemplates] = useState<DocumentTemplate[]>([]);
   const [designLibrary, setDesignLibrary] = useState<DesignLibrary>(() => ({
@@ -119,6 +123,8 @@ export default function App() {
     assets: [],
     defaultDesign: { ...DEFAULT_DESIGN_LIBRARY.defaultDesign },
   }));
+  const [designLibraries, setDesignLibraries] = useState<Record<string, DesignLibrary>>({});
+  const [selectedDesignGroupCode, setSelectedDesignGroupCode] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditEntry[]>([]);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
@@ -127,6 +133,7 @@ export default function App() {
   const [editingDoc, setEditingDoc] = useState<OfficialDocument | null>(null);
   const [composerTemplate, setComposerTemplate] = useState<DocumentTemplate | null>(null);
   const [composerInitialDesign, setComposerInitialDesign] = useState<DocumentDesign | null>(null);
+  const [composerInitialBranchCode, setComposerInitialBranchCode] = useState<string | null>(null);
   const [composerInstance, setComposerInstance] = useState(0);
 
   const t = useMemo(() => TRANSLATIONS[locale], [locale]);
@@ -201,6 +208,9 @@ export default function App() {
     const clearUserData = localDb.clearActiveUserData();
     localDb.setUserScope(null);
     setUser(null);
+    setGroupMemberships([]);
+    setDesignLibraries({});
+    setSelectedDesignGroupCode(null);
     setNotifications([]);
     setAnnouncements([]);
     setShowChangePasswordModal(false);
@@ -282,6 +292,7 @@ export default function App() {
     try {
       const data = await apiClient.getBootstrapData();
       setMembers(data.members);
+      setGroupMemberships(data.groupMemberships ?? []);
       const nextGroups =
         Array.isArray(data.groups) && data.groups.length > 0
           ? data.groups
@@ -292,6 +303,30 @@ export default function App() {
       if (data.designLibrary) {
         setDesignLibrary(data.designLibrary);
       }
+      const sharedLibrary = data.designLibrary ?? designLibrary;
+      const mergeById = <T extends { id: string }>(shared: T[], scoped: T[]) =>
+        [...new Map([...shared, ...scoped].map((item) => [item.id, item])).values()];
+      setDesignLibraries(
+        Object.fromEntries(
+          Object.entries(data.designLibraries ?? {}).map(([groupCode, library]) => [
+            groupCode,
+            {
+              ...library,
+              headerPresets: mergeById(sharedLibrary.headerPresets, library.headerPresets),
+              footerPresets: mergeById(sharedLibrary.footerPresets, library.footerPresets),
+              assets: mergeById(sharedLibrary.assets, library.assets),
+            },
+          ])
+        )
+      );
+      const designAdminGroupCodes = (data.groupMemberships ?? [])
+        .filter((membership) => membership.groupRole === 'group_admin')
+        .map((membership) => membership.groupCode);
+      setSelectedDesignGroupCode((current) =>
+        current && designAdminGroupCodes.includes(current)
+          ? current
+          : designAdminGroupCodes[0] ?? null
+      );
       setAuditLogs(data.auditLogs);
       setNotifications(data.notifications ?? []);
       setAnnouncements(data.announcements ?? []);
@@ -407,7 +442,7 @@ export default function App() {
     syncFromServer();
   };
 
-  const handleSaveGroup = async (payload: { code: string; name: string }) => {
+  const handleSaveGroup = async (payload: GroupSettings) => {
     const res = await apiClient.saveGroup(payload);
     setGroups(res.groups);
     await localDb.saveGroups(res.groups);
@@ -512,7 +547,7 @@ export default function App() {
   const handleDispatch = async (
     docId: string,
     payload:
-      | { channel: 'email'; target: string; pdfBase64?: string; pdfSha256?: string }
+      | { channel: 'email'; target: string }
       | { channel: 'portal'; target: string }
       | { channel: 'share_link'; passcode?: string; expireDays: number; disableDownload: boolean }
   ) => {
@@ -555,22 +590,31 @@ export default function App() {
     await localDb.saveTemplates(updated);
   };
 
+  const updateDesignLibrary = async (library: DesignLibrary) => {
+    const groupCode = library.groupCode;
+    if (groupCode) {
+      setDesignLibraries((current) => ({ ...current, [groupCode]: library }));
+      return;
+    }
+    setDesignLibrary(library);
+    await localDb.saveDesignLibrary(library);
+  };
+
   const handleSaveDesignPreset = async (
     payload: Partial<DesignSectionPreset> & { type: 'header' | 'footer'; name: string; html: string }
   ) => {
     const res = await apiClient.saveDesignPreset(payload);
-    setDesignLibrary(res.designLibrary);
-    await localDb.saveDesignLibrary(res.designLibrary);
+    await updateDesignLibrary(res.designLibrary);
     return res.preset;
   };
 
   const handleDeleteDesignPreset = async (id: string) => {
     const res = await apiClient.deleteDesignPreset(id);
-    setDesignLibrary(res.designLibrary);
-    await localDb.saveDesignLibrary(res.designLibrary);
+    await updateDesignLibrary(res.designLibrary);
   };
 
   const handleUploadDesignAsset = async (payload: {
+    groupCode?: string | null;
     name: string;
     category: DesignAssetCategory;
     dataUrl: string;
@@ -579,21 +623,18 @@ export default function App() {
     height?: number;
   }) => {
     const res = await apiClient.uploadDesignAsset(payload);
-    setDesignLibrary(res.designLibrary);
-    await localDb.saveDesignLibrary(res.designLibrary);
+    await updateDesignLibrary(res.designLibrary);
     return res.asset;
   };
 
   const handleDeleteDesignAsset = async (id: string) => {
     const res = await apiClient.deleteDesignAsset(id);
-    setDesignLibrary(res.designLibrary);
-    await localDb.saveDesignLibrary(res.designLibrary);
+    await updateDesignLibrary(res.designLibrary);
   };
 
-  const handleSaveDefaultDesign = async (design: DocumentDesign) => {
-    const res = await apiClient.saveDefaultDesign(design);
-    setDesignLibrary(res.designLibrary);
-    await localDb.saveDesignLibrary(res.designLibrary);
+  const handleSaveDefaultDesign = async (design: DocumentDesign, groupCode?: string | null) => {
+    const res = await apiClient.saveDefaultDesign(design, groupCode);
+    await updateDesignLibrary(res.designLibrary);
   };
 
   const handleChangePassword = async (currentPassword: string, newPassword: string) => {
@@ -660,7 +701,21 @@ export default function App() {
     );
   }
 
-  const canCompose = user.role !== 'member';
+  const canCompose = groups.some((group) => canWriteGroup(user, groupMemberships, group.code));
+  const designAdminGroups = user.role === 'admin'
+    ? groups
+    : groups.filter((group) =>
+        groupMemberships.some(
+          (membership) => membership.groupCode === group.code && membership.groupRole === 'group_admin'
+        )
+      );
+  const canManageDesign = user.role === 'admin' || designAdminGroups.length > 0;
+  const designGroupCode = user.role === 'admin'
+    ? selectedDesignGroupCode
+    : selectedDesignGroupCode ?? designAdminGroups[0]?.code ?? null;
+  const selectedDesignLibrary = designGroupCode
+    ? designLibraries[designGroupCode] ?? designLibrary
+    : designLibrary;
 
   const navItems: WorkspaceNavItem[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
@@ -668,7 +723,9 @@ export default function App() {
     { id: 'documents', label: t.nav.documents, icon: <FileText className="w-[18px] h-[18px]" /> },
     ...(canCompose
       ? [
-          { id: 'design' as const, label: t.nav.design, icon: <Palette className="w-[18px] h-[18px]" /> },
+          ...(canManageDesign
+            ? [{ id: 'design' as const, label: t.nav.design, icon: <Palette className="w-[18px] h-[18px]" /> }]
+            : []),
           { id: 'composer' as const, label: t.nav.composer, icon: <PenTool className="w-[18px] h-[18px]" /> },
         ]
       : []),
@@ -676,12 +733,13 @@ export default function App() {
   ];
 
   const handleSelectTab = (tab: WorkspaceTab) => {
-    if (tab === 'design' && !canCompose) return;
+    if (tab === 'design' && !canManageDesign) return;
     if (tab === 'composer') {
       if (!canCompose) return;
       setEditingDoc(null);
       setComposerTemplate(null);
       setComposerInitialDesign(null);
+      setComposerInitialBranchCode(null);
     }
     setActiveTab(tab);
   };
@@ -746,6 +804,7 @@ export default function App() {
               <OverviewView
                 t={t}
                 currentUser={user}
+                groupMemberships={groupMemberships}
                 members={members}
                 documents={documents}
                 templates={templates}
@@ -762,10 +821,11 @@ export default function App() {
                   setActiveTab('documents');
                 }}
                 onEditDocument={(doc) => {
-                  if (!canCompose) return;
+                  if (!canMutateDocument(user, groupMemberships, doc)) return;
                   setEditingDoc(doc);
                   setComposerTemplate(null);
                   setComposerInitialDesign(null);
+                  setComposerInitialBranchCode(null);
                   setActiveTab('composer');
                 }}
                 onUseTemplate={(tpl) => {
@@ -773,6 +833,7 @@ export default function App() {
                   setEditingDoc(null);
                   setComposerTemplate(tpl);
                   setComposerInitialDesign(null);
+                  setComposerInitialBranchCode(null);
                   setActiveTab('composer');
                 }}
                 onOpenChangePassword={() => setShowChangePasswordModal(true)}
@@ -786,6 +847,7 @@ export default function App() {
                 currentUser={user}
                 members={members}
                 groups={groups}
+                groupMemberships={groupMemberships}
                 maskPii={maskPii}
                 onToggleMaskPii={handleToggleMaskPii}
                 onCreateMember={handleCreateMember}
@@ -794,6 +856,7 @@ export default function App() {
                 onExportMemberJson={handleExportMemberJson}
                 onSaveGroup={handleSaveGroup}
                 onDeleteGroup={handleDeleteGroup}
+                onMembershipChange={syncFromServer}
               />
             )}
 
@@ -802,12 +865,13 @@ export default function App() {
                 t={t}
                 locale={locale}
                 currentUser={user}
+                groupMemberships={groupMemberships}
                 documents={documents}
                 members={members}
                 selectedDocId={selectedDocId}
                 onSelectDoc={setSelectedDocId}
                 onEditInComposer={(doc) => {
-                  if (!canCompose) return;
+                  if (!canMutateDocument(user, groupMemberships, doc)) return;
                   setEditingDoc(doc);
                   setComposerTemplate(null);
                   setActiveTab('composer');
@@ -832,19 +896,36 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'design' && canCompose && (
+            {activeTab === 'design' && canManageDesign && (
               <DesignStudioView
+                key={designGroupCode ?? '__shared__'}
                 t={t}
-                designLibrary={designLibrary}
-                onSavePreset={handleSaveDesignPreset}
+                designLibrary={selectedDesignLibrary}
+                groups={designAdminGroups}
+                isSuperAdmin={user.role === 'admin'}
+                groupCode={designGroupCode}
+                onChangeGroupCode={setSelectedDesignGroupCode}
+                onSavePreset={(payload) =>
+                  handleSaveDesignPreset({ ...payload, groupCode: designGroupCode })
+                }
                 onDeletePreset={handleDeleteDesignPreset}
-                onUploadAsset={handleUploadDesignAsset}
+                onUploadAsset={(payload) =>
+                  handleUploadDesignAsset({ ...payload, groupCode: designGroupCode })
+                }
                 onDeleteAsset={handleDeleteDesignAsset}
-                onSaveDefaultDesign={handleSaveDefaultDesign}
-                onComposeWithDesign={(selectedDesign) => {
+                onSaveDefaultDesign={(design, groupCode) =>
+                  handleSaveDefaultDesign(design, groupCode)
+                }
+                onComposeWithDesign={(selectedDesign, groupCode) => {
                   setEditingDoc(null);
                   setComposerTemplate(null);
                   setComposerInitialDesign(selectedDesign);
+                  setComposerInitialBranchCode(
+                    groupCode ??
+                      (groups.some((group) => group.code === user.branchCode)
+                        ? user.branchCode
+                        : groups[0]?.code ?? user.branchCode)
+                  );
                   setActiveTab('composer');
                 }}
               />
@@ -856,13 +937,15 @@ export default function App() {
                 t={t}
                 currentUser={user}
                 members={members}
-                groups={groups}
+                groups={groups.filter((group) => canWriteGroup(user, groupMemberships, group.code))}
                 existingDocuments={documents}
                 templates={templates}
-                designLibrary={designLibrary}
+                sharedDesignLibrary={designLibrary}
+                designLibraries={designLibraries}
                 editingDocument={editingDoc}
                 initialTemplate={composerTemplate}
                 initialDesign={composerInitialDesign}
+                initialBranchCode={composerInitialBranchCode}
                 onSaveDocument={handleSaveDocument}
                 onSaveTemplate={handleSaveTemplate}
                 onCreateNewDocument={() => {
@@ -870,6 +953,7 @@ export default function App() {
                   setEditingDoc(null);
                   setComposerTemplate(null);
                   setComposerInitialDesign(null);
+                  setComposerInitialBranchCode(null);
                   setComposerInstance((current) => current + 1);
                 }}
                 onOpenSavedDocument={(docId) => {
@@ -892,6 +976,7 @@ export default function App() {
                   setEditingDoc(null);
                   setComposerTemplate(tpl);
                   setComposerInitialDesign(null);
+                  setComposerInitialBranchCode(null);
                   setActiveTab('composer');
                 }}
                 onDeleteTemplate={handleDeleteTemplate}

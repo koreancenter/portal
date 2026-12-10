@@ -13,11 +13,15 @@ import type {
   DocumentReviewItem,
   Member,
   MemberGroup,
+  GroupSettings,
+  GroupMembership,
+  GroupRole,
   MemberRole,
   Locale,
   OfficialDocument,
   PrivacyAuditEntry,
   ShareLinkPayload,
+  ShareVerificationPayload,
   UserNotification,
 } from '../types';
 
@@ -91,10 +95,10 @@ export const apiClient = {
   getAuthStatus() {
     return apiFetch<{ initialized: boolean; adminLoginId: string; runtime: string }>('/api/auth/status');
   },
-  bootstrapAdmin(password: string) {
+  bootstrapAdmin(password: string, setupSecret: string) {
     return apiFetch<{ token: string; user: AuthUser }>('/api/auth/bootstrap', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, setupSecret }),
     });
   },
   login(loginId: string, password: string) {
@@ -124,10 +128,12 @@ export const apiClient = {
   getBootstrapData() {
     return apiFetch<{
       groups?: MemberGroup[];
+      groupMemberships?: GroupMembership[];
       members: Member[];
       documents: OfficialDocument[];
       templates: DocumentTemplate[];
       designLibrary?: DesignLibrary;
+      designLibraries?: Record<string, DesignLibrary>;
       auditLogs: PrivacyAuditEntry[];
       notifications?: UserNotification[];
       announcements?: Announcement[];
@@ -160,7 +166,32 @@ export const apiClient = {
       method: 'POST',
     });
   },
-  saveGroup(payload: { code: string; name: string }) {
+  getGroupSettings(code: string) {
+    return apiFetch<{ group: GroupSettings }>(`/api/groups/${encodeURIComponent(code)}`);
+  },
+  listGroupMemberships(code: string) {
+    return apiFetch<{ members: Omit<GroupMembership, 'groupCode'>[] }>(
+      `/api/groups/${encodeURIComponent(code)}/members`
+    );
+  },
+  listGroupApprovers(code: string) {
+    return apiFetch<{ approvers: { id: string; fullName: string }[]; reviewerIds: string[] }>(
+      `/api/groups/${encodeURIComponent(code)}/approvers`
+    );
+  },
+  setGroupMembership(code: string, memberId: string, groupRole: GroupRole) {
+    return apiFetch<{ ok: boolean }>(
+      `/api/groups/${encodeURIComponent(code)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'PUT', body: JSON.stringify({ groupRole }) }
+    );
+  },
+  removeGroupMembership(code: string, memberId: string) {
+    return apiFetch<{ ok: boolean }>(
+      `/api/groups/${encodeURIComponent(code)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' }
+    );
+  },
+  saveGroup(payload: GroupSettings) {
     return apiFetch<{ groups: MemberGroup[]; group: MemberGroup }>('/api/groups', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -283,7 +314,7 @@ export const apiClient = {
   dispatchDocument(
     docId: string,
     payload:
-      | { channel: 'email'; target: string; pdfBase64?: string; pdfSha256?: string }
+      | { channel: 'email'; target: string }
       | { channel: 'portal'; target: string }
       | { channel: 'share_link'; passcode?: string; expireDays: number; disableDownload: boolean }
   ) {
@@ -294,7 +325,7 @@ export const apiClient = {
       deliveryMode?: 'resend' | 'simulated';
     }>(`/api/documents/${encodeURIComponent(docId)}/dispatch`, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload.channel === 'email' ? { channel: 'email', target: payload.target } : payload),
     });
   },
   async downloadOfficialPdf(docId: string): Promise<Blob> {
@@ -365,6 +396,7 @@ export const apiClient = {
     });
   },
   uploadDesignAsset(payload: {
+    groupCode?: string | null;
     name: string;
     category: DesignAssetCategory;
     dataUrl: string;
@@ -382,14 +414,14 @@ export const apiClient = {
       method: 'DELETE',
     });
   },
-  saveDefaultDesign(design: DocumentDesign) {
+  saveDefaultDesign(design: DocumentDesign, groupCode?: string | null) {
     return apiFetch<{ designLibrary: DesignLibrary }>('/api/design/defaults', {
       method: 'POST',
-      body: JSON.stringify({ design }),
+      body: JSON.stringify({ design, groupCode }),
     });
   },
   accessShareLink(token: string, passcode?: string) {
-    return apiFetch<ShareLinkPayload>(`/api/share/${encodeURIComponent(token)}/access`, {
+    return apiFetch<ShareLinkPayload | ShareVerificationPayload>(`/api/share/${encodeURIComponent(token)}/access`, {
       method: 'POST',
       body: JSON.stringify({ passcode }),
     });

@@ -18,11 +18,7 @@ import { apiClient } from '../lib/apiClient';
 import type { DispatchRecord, OfficialDocument } from '../types';
 import { extractVerificationToken, isDocumentDispatchable } from '../utils/approval';
 import { sanitizePdfPathSegment } from '../utils/officialPdf';
-import {
-  downloadPdfBlob,
-  downloadPdfFromBase64,
-  type RenderedOfficialPdf,
-} from '../utils/pdfExport';
+import { downloadPdfBlob } from '../utils/pdfExport';
 
 export interface DispatchActionResult {
   document: OfficialDocument;
@@ -35,13 +31,13 @@ interface DocumentDispatchPanelProps {
   t: TranslationDict;
   document: OfficialDocument;
   canMutate?: boolean;
+  canAttach?: boolean;
   busy: boolean;
   onSetBusy: (busy: boolean) => void;
-  onCaptureOfficialPdf: () => Promise<RenderedOfficialPdf>;
   onDispatch: (
     docId: string,
     payload:
-      | { channel: 'email'; target: string; pdfBase64?: string; pdfSha256?: string }
+      | { channel: 'email'; target: string }
       | { channel: 'portal'; target: string }
       | { channel: 'share_link'; passcode?: string; expireDays: number; disableDownload: boolean }
   ) => Promise<DispatchActionResult>;
@@ -51,20 +47,17 @@ interface DocumentDispatchPanelProps {
 
 interface EmailDispatchConfirmation {
   target: string;
-  fileName: string;
-  sha256?: string;
   verificationToken?: string;
-  deliveryMode: 'resend' | 'simulated';
-  fallbackBase64?: string;
+  deliveryMode?: 'resend' | 'simulated';
 }
 
 export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
   t,
   document,
   canMutate = true,
+  canAttach = canMutate,
   busy,
   onSetBusy,
-  onCaptureOfficialPdf,
   onDispatch,
   onUploadAttachment,
   onOpenSharePreview,
@@ -86,7 +79,7 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
     setDispatchError('');
     setEmailProgress('');
     setEmailConfirmation(null);
-  }, [document.id, document.recipientEmail, document.status]);
+  }, [document.id, document.recipientEmail]);
 
   const handleCopyShareUrl = async (token: string) => {
     const url = `${window.location.origin}/#/share/${token}`;
@@ -99,7 +92,7 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
     }
   };
 
-  const handleDownloadArchivedPdf = async (fallbackBase64?: string) => {
+  const handleDownloadArchivedPdf = async () => {
     setDownloadingPdf(true);
     setDispatchError('');
     const fileName = `${sanitizePdfPathSegment(document.docNumber, 'official-document')}.pdf`;
@@ -107,11 +100,7 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
       const blob = await apiClient.downloadOfficialPdf(document.id);
       downloadPdfBlob(blob, fileName);
     } catch (err) {
-      if (fallbackBase64) {
-        downloadPdfFromBase64(fallbackBase64, fileName);
-      } else {
-        setDispatchError((err as Error).message || '보관된 PDF 다운로드에 실패했습니다.');
-      }
+      setDispatchError(err instanceof Error ? err.message : t.documents.downloadArchivedPdfError);
     } finally {
       setDownloadingPdf(false);
     }
@@ -120,7 +109,7 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
   const handleEmailDispatch = async () => {
     const target = (emailTarget.trim() || document.recipientEmail || '').trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
-      setDispatchError('유효한 수신 이메일 주소를 입력해 주세요.');
+      setDispatchError(t.documents.emailInvalidAddress);
       return;
     }
 
@@ -129,12 +118,9 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
     setEmailProgress(t.documents.emailGeneratingAndSending);
     onSetBusy(true);
     try {
-      const rendered = await onCaptureOfficialPdf();
       const res = await onDispatch(document.id, {
         channel: 'email',
         target,
-        pdfBase64: rendered.base64,
-        pdfSha256: rendered.sha256Hex,
       });
       const verificationToken = extractVerificationToken(
         res.document.dispatches,
@@ -142,14 +128,11 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
       );
       setEmailConfirmation({
         target,
-        fileName: res.dispatch.pdfFileName || rendered.fileName,
-        sha256: res.document.officialPdfSha256 || res.dispatch.pdfSha256 || rendered.sha256Hex,
         verificationToken,
-        deliveryMode: res.deliveryMode || res.dispatch.deliveryMode || 'simulated',
-        fallbackBase64: rendered.base64,
+        deliveryMode: res.deliveryMode ?? res.dispatch.deliveryMode,
       });
     } catch (err) {
-      setDispatchError((err as Error).message || '공문 이메일 발송에 실패했습니다.');
+      setDispatchError(err instanceof Error ? err.message : t.documents.emailSendError);
     } finally {
       setEmailProgress('');
       onSetBusy(false);
@@ -196,31 +179,21 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-2 text-sm font-bold text-[var(--kcn-ok)]">
                   <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{t.documents.emailDispatchedTitle}</span>
+                  <span>{emailConfirmation.deliveryMode === 'simulated' ? t.documents.emailSimulated : t.documents.emailDispatchedTitle}</span>
                 </div>
-                <span className="font-mono text-xs text-[var(--kcn-text-muted)]">
+                {emailConfirmation.deliveryMode && <span className="font-mono text-xs text-[var(--kcn-text-muted)]">
                   {emailConfirmation.deliveryMode === 'resend'
-                    ? 'Resend API Delivered'
-                    : 'delivered (simulated)'}
-                </span>
+                    ? t.documents.emailDelivered
+                    : t.documents.emailSimulated}
+                </span>}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs sm:text-sm text-[var(--kcn-text)]">
                 <div>
-                  <span className="text-[var(--kcn-text-muted)]">수신처: </span>
+                  <span className="text-[var(--kcn-text-muted)]">{t.documents.emailRecipient}: </span>
                   <span className="font-mono">{emailConfirmation.target}</span>
                 </div>
-                <div>
-                  <span className="text-[var(--kcn-text-muted)]">첨부 PDF: </span>
-                  <span className="font-mono">{emailConfirmation.fileName}</span>
-                </div>
               </div>
-
-              {emailConfirmation.sha256 && (
-                <div className="text-[11px] font-mono text-[var(--kcn-text-muted)] break-all">
-                  SHA-256: {emailConfirmation.sha256}
-                </div>
-              )}
 
               {emailConfirmation.deliveryMode === 'simulated' && (
                 <p className="text-xs text-[var(--kcn-text-muted)]">
@@ -229,16 +202,6 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={downloadingPdf}
-                  aria-label={t.documents.downloadArchivedPdfBtn}
-                  title={t.documents.downloadArchivedPdfBtn}
-                  onClick={() => handleDownloadArchivedPdf(emailConfirmation.fallbackBase64)}
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
-                >
-                  <Download className="w-4 h-4" aria-hidden="true" />
-                </button>
                 {emailConfirmation.verificationToken && (
                   <>
                     <button
@@ -283,11 +246,14 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
               >
                 {t.documents.dispatchEmail}
               </label>
+              <p className="text-xs text-[var(--kcn-text-muted)]">
+                {document.officialPdfKey ? t.documents.emailArchivedBlocked : t.documents.emailNoPdfNotice}
+              </p>
               <div className="flex gap-2">
                 <input
                   id="dispatch-email-input"
                   type="email"
-                  disabled={!canDispatch || busy}
+                  disabled={!canDispatch || busy || Boolean(document.officialPdfKey)}
                   value={emailTarget}
                   onChange={(e) => setEmailTarget(e.target.value)}
                   placeholder={t.documents.emailToPlaceholder}
@@ -295,7 +261,7 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
                 />
                 <button
                   type="button"
-                  disabled={!canDispatch || busy}
+                  disabled={!canDispatch || busy || Boolean(document.officialPdfKey)}
                   aria-label={t.documents.dispatchEmail}
                   title={t.documents.dispatchEmail}
                   onClick={handleEmailDispatch}
@@ -458,7 +424,7 @@ export const DocumentDispatchPanel: React.FC<DocumentDispatchPanelProps> = ({
           <h3 className="text-base font-bold text-[var(--kcn-text)]">
             {t.documents.attachmentsTitle}
           </h3>
-          {canMutate && (
+          {canAttach && (
             <div>
               <input
                 ref={fileInputRef}
