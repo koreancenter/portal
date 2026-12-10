@@ -133,6 +133,7 @@ export const apiClient = {
       documents: OfficialDocument[];
       templates: DocumentTemplate[];
       designLibrary?: DesignLibrary;
+      designLibraries?: Record<string, DesignLibrary>;
       auditLogs: PrivacyAuditEntry[];
       notifications?: UserNotification[];
       announcements?: Announcement[];
@@ -395,6 +396,7 @@ export const apiClient = {
     });
   },
   uploadDesignAsset(payload: {
+    groupCode?: string | null;
     name: string;
     category: DesignAssetCategory;
     dataUrl: string;
@@ -412,10 +414,10 @@ export const apiClient = {
       method: 'DELETE',
     });
   },
-  saveDefaultDesign(design: DocumentDesign) {
+  saveDefaultDesign(design: DocumentDesign, groupCode?: string | null) {
     return apiFetch<{ designLibrary: DesignLibrary }>('/api/design/defaults', {
       method: 'POST',
-      body: JSON.stringify({ design }),
+      body: JSON.stringify({ design, groupCode }),
     });
   },
   accessShareLink(token: string, passcode?: string) {

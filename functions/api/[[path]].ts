@@ -553,6 +553,10 @@ function canWriteDocuments(user: AuthUser, roles: GroupRoles): boolean {
   return user.role === 'admin' || [...roles.values()].some((role) => role !== 'viewer');
 }
 
+function canManageDesignLibrary(user: AuthUser, roles: GroupRoles, groupCode: string | null): boolean {
+  return user.role === 'admin' || (groupCode !== null && roles.get(groupCode) === 'group_admin');
+}
+
 function canWriteGroup(user: AuthUser, roles: GroupRoles, code: string): boolean {
   const role = roles.get(code);
   return user.role === 'admin' || role === 'author' || role === 'group_admin';
@@ -786,6 +790,7 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
         logo_height_px INTEGER DEFAULT 48,
         show_divider INTEGER NOT NULL DEFAULT 1,
         is_default INTEGER NOT NULL DEFAULT 0,
+        group_code TEXT REFERENCES member_groups(code) ON DELETE CASCADE,
         created_by TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -802,8 +807,19 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
         mime_type TEXT NOT NULL,
         width INTEGER,
         height INTEGER,
+        group_code TEXT REFERENCES member_groups(code) ON DELETE CASCADE,
         created_by TEXT NOT NULL,
         created_at TEXT NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS group_design_defaults (
+        group_code TEXT PRIMARY KEY REFERENCES member_groups(code) ON DELETE CASCADE,
+        design_json TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       )`
     )
     .run();
@@ -812,6 +828,7 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
 function rowToDesignPreset(r: Record<string, unknown>): DesignSectionPreset {
   return {
     id: String(r.id),
+    groupCode: typeof r.group_code === 'string' ? r.group_code : null,
     type: r.type === 'footer' ? 'footer' : 'header',
     name: String(r.name),
     description: String(r.description || ''),
@@ -832,6 +849,7 @@ function rowToDesignPreset(r: Record<string, unknown>): DesignSectionPreset {
 function rowToDesignAsset(r: Record<string, unknown>): DesignAsset {
   return {
     id: String(r.id),
+    groupCode: typeof r.group_code === 'string' ? r.group_code : null,
     name: String(r.name),
     category: normalizeAssetCategory(r.category),
     dataUrl: String(r.data_url),
@@ -843,7 +861,11 @@ function rowToDesignAsset(r: Record<string, unknown>): DesignAsset {
   };
 }
 
-async function loadDesignLibrary(db: D1Database): Promise<DesignLibrary> {
+async function loadDesignLibrary(
+  db: D1Database,
+  groupCode: string | null = null,
+  includeShared = true
+): Promise<DesignLibrary> {
   await ensureDesignTables(db);
   const existingPreset = await db.prepare('SELECT id FROM design_section_presets LIMIT 1').first();
   if (!existingPreset) {
@@ -875,21 +897,87 @@ async function loadDesignLibrary(db: D1Database): Promise<DesignLibrary> {
         .run();
     }
   }
-  const [presetsRes, assetsRes, defaultRow] = await Promise.all([
-    db.prepare('SELECT * FROM design_section_presets ORDER BY updated_at DESC').all(),
-    db.prepare('SELECT * FROM design_assets ORDER BY created_at DESC').all(),
+  const presetScopeSql = groupCode === null
+    ? 'group_code IS NULL'
+    : includeShared
+      ? '(group_code IS NULL OR group_code = ?)'
+      : 'group_code = ?';
+  const assetScopeSql = groupCode === null
+    ? 'group_code IS NULL'
+    : includeShared
+      ? '(group_code IS NULL OR group_code = ?)'
+      : 'group_code = ?';
+  const presetQuery = groupCode === null
+    ? db.prepare(`SELECT * FROM design_section_presets WHERE ${presetScopeSql} ORDER BY updated_at DESC`)
+    : includeShared
+      ? db.prepare(`SELECT * FROM design_section_presets WHERE ${presetScopeSql} ORDER BY CASE WHEN group_code = ? THEN 0 ELSE 1 END, updated_at DESC`).bind(groupCode, groupCode)
+      : db.prepare(`SELECT * FROM design_section_presets WHERE ${presetScopeSql} ORDER BY updated_at DESC`).bind(groupCode);
+  const assetQuery = groupCode === null
+    ? db.prepare(`SELECT * FROM design_assets WHERE ${assetScopeSql} ORDER BY created_at DESC`)
+    : includeShared
+      ? db.prepare(`SELECT * FROM design_assets WHERE ${assetScopeSql} ORDER BY CASE WHEN group_code = ? THEN 0 ELSE 1 END, created_at DESC`).bind(groupCode, groupCode)
+      : db.prepare(`SELECT * FROM design_assets WHERE ${assetScopeSql} ORDER BY created_at DESC`).bind(groupCode);
+  const [presetsRes, assetsRes, defaultRow, groupDefaultRow] = await Promise.all([
+    presetQuery.all(),
+    assetQuery.all(),
     db.prepare("SELECT value FROM system_config WHERE key = 'default_document_design'").first<{ value: string }>(),
+    groupCode
+      ? db.prepare('SELECT design_json FROM group_design_defaults WHERE group_code = ?')
+          .bind(groupCode)
+          .first<{ design_json: string }>()
+      : Promise.resolve(null),
   ]);
   const allPresets = presetsRes.results.map(rowToDesignPreset);
-  const defaultDesign = defaultRow?.value
+  const sharedDefaultDesign = defaultRow?.value
     ? { ...DEFAULT_DOCUMENT_DESIGN, ...safeParseJson<Partial<DocumentDesign>>(defaultRow.value, {}) }
     : { ...DEFAULT_DOCUMENT_DESIGN };
+  const defaultDesign = groupDefaultRow?.design_json
+    ? {
+        ...sharedDefaultDesign,
+        ...safeParseJson<Partial<DocumentDesign>>(groupDefaultRow.design_json, {}),
+      }
+    : sharedDefaultDesign;
   return {
+    groupCode,
     headerPresets: allPresets.filter((p) => p.type === 'header'),
     footerPresets: allPresets.filter((p) => p.type === 'footer'),
     assets: assetsRes.results.map(rowToDesignAsset),
     defaultDesign,
   };
+}
+
+async function designAssetsBelongToScope(
+  db: D1Database,
+  assetIds: Array<string | undefined>,
+  groupCode: string | null
+): Promise<boolean> {
+  for (const assetId of new Set(assetIds.filter((id): id is string => Boolean(id)))) {
+    const asset = await db
+      .prepare('SELECT group_code FROM design_assets WHERE id = ?')
+      .bind(assetId)
+      .first<{ group_code: string | null }>();
+    if (!asset || (asset.group_code !== null && asset.group_code !== groupCode)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function designPresetsBelongToScope(
+  db: D1Database,
+  presetIds: Array<string | undefined>,
+  groupCode: string | null
+): Promise<boolean> {
+  for (const presetId of new Set(presetIds.filter((id): id is string => Boolean(id)))) {
+    const preset = await db
+      .prepare('SELECT group_code FROM design_section_presets WHERE id = ?')
+      .bind(presetId)
+      .first<{ group_code: string | null }>();
+    if (!preset || (preset.group_code !== null && preset.group_code !== groupCode)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function ensureDefaultTemplatesSeeded(db: D1Database): Promise<void> {
@@ -1630,12 +1718,18 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
   // Role-scoped D1 bootstrap snapshot (camelCase mapped)
   if (path === '/api/bootstrap' && method === 'GET') {
     await ensureDefaultTemplatesSeeded(db);
-    const [groups, visibleMembers, docs, tplRes, designLibrary, auditLogs, notifications, announcements] = await Promise.all([
-      loadMemberGroups(db),
+    const groups = await loadMemberGroups(db);
+    const designGroupCodes = isAdmin
+      ? groups.map((group) => group.code)
+      : [...groupRoles]
+          .filter(([, role]) => role === 'group_admin' || role === 'author')
+          .map(([groupCode]) => groupCode);
+    const [visibleMembers, docs, tplRes, designLibrary, scopedDesignLibraries, auditLogs, notifications, announcements] = await Promise.all([
       loadVisibleMembers(db, user),
       loadAllDocumentsScoped(db, user),
       db.prepare('SELECT * FROM document_templates ORDER BY created_at DESC').all(),
       loadDesignLibrary(db),
+      Promise.all(designGroupCodes.map((groupCode) => loadDesignLibrary(db, groupCode, false))),
       loadScopedAuditLogs(db, user),
       loadUserNotifications(db, user.id),
       loadAnnouncements(db, user),
@@ -1653,6 +1747,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       documents: docs,
       templates: tplRes.results.map(rowToTemplate),
       designLibrary,
+      designLibraries: Object.fromEntries(
+        scopedDesignLibraries.map((library) => [library.groupCode, library])
+      ),
       auditLogs,
       notifications,
       announcements,
@@ -3262,12 +3359,18 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
 
   // --- Official Document Design Studio APIs (D1) ---
   if (path === '/api/design/presets' && method === 'POST') {
-    if (!canWriteDocuments(user, groupRoles)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const type = b.type === 'footer' ? 'footer' : b.type === 'header' ? 'header' : null;
     if (!type) return json({ error: 'Preset type must be "header" or "footer".' }, 400);
+    const groupCode = typeof b.groupCode === 'string' && b.groupCode.trim()
+      ? b.groupCode.trim().slice(0, 80)
+      : null;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: 'Group administrator or Super Admin privileges required.' }, 403);
+    }
+    if (groupCode && !(await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(groupCode).first())) {
+      return json({ error: 'Design group not found.' }, 404);
+    }
     const name = String(b.name || '').trim().slice(0, 80);
     if (!name) return json({ error: '프리셋 이름을 입력해 주세요.' }, 400);
     const description = String(b.description || '').trim().slice(0, 200);
@@ -3283,13 +3386,21 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const now = new Date().toISOString();
 
     await ensureDesignTables(db);
+    if (!(await designAssetsBelongToScope(db, [logoAssetId], groupCode))) {
+      return json({ error: 'Preset references an asset outside this design library.' }, 400);
+    }
     const requestedId = typeof b.id === 'string' && b.id.trim() ? b.id.trim() : '';
     const existing = requestedId
-      ? await db.prepare('SELECT * FROM design_section_presets WHERE id = ? AND type = ?').bind(requestedId, type).first()
+      ? await db.prepare('SELECT * FROM design_section_presets WHERE id = ? AND type = ?').bind(requestedId, type).first<Record<string, unknown>>()
       : null;
+    if (existing && (typeof existing.group_code === 'string' ? existing.group_code : null) !== groupCode) {
+      return json({ error: 'Preset not found in this design library.' }, 404);
+    }
 
     if (isDefault) {
-      await db.prepare('UPDATE design_section_presets SET is_default = 0 WHERE type = ?').bind(type).run();
+      await db.prepare(
+        'UPDATE design_section_presets SET is_default = 0 WHERE type = ? AND group_code IS ?'
+      ).bind(type, groupCode).run();
     }
 
     let saved: DesignSectionPreset;
@@ -3300,12 +3411,13 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         name,
         description,
         html,
+        groupCode,
         logoAssetId,
         logoUrl,
         logoPosition,
         logoHeightPx,
         showDivider,
-        isDefault: isDefault || Boolean(prev.isDefault),
+        isDefault,
         updatedAt: now,
       };
       await db
@@ -3313,7 +3425,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           `UPDATE design_section_presets
            SET name = ?, description = ?, html = ?, logo_asset_id = ?, logo_url = ?,
                logo_position = ?, logo_height_px = ?, show_divider = ?, is_default = ?, updated_at = ?
-           WHERE id = ?`
+           WHERE id = ? AND group_code IS ?`
         )
         .bind(
           saved.name,
@@ -3326,7 +3438,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           saved.showDivider ? 1 : 0,
           saved.isDefault ? 1 : 0,
           saved.updatedAt,
-          saved.id
+          saved.id,
+          groupCode
         )
         .run();
     } else {
@@ -3337,6 +3450,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         name,
         description,
         html,
+        groupCode,
         logoAssetId,
         logoUrl,
         logoPosition,
@@ -3350,10 +3464,10 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       await db
         .prepare(
           `INSERT INTO design_section_presets (
-            id, type, name, description, html, logo_asset_id, logo_url,
+            id, type, name, description, html, logo_asset_id, logo_url, group_code,
             logo_position, logo_height_px, show_divider, is_default,
             created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           saved.id,
@@ -3363,6 +3477,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           saved.html,
           saved.logoAssetId ?? null,
           saved.logoUrl ?? null,
+          saved.groupCode ?? null,
           saved.logoPosition ?? 'left',
           saved.logoHeightPx ?? 48,
           saved.showDivider ? 1 : 0,
@@ -3378,42 +3493,50 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: saved.id,
-      detail: `${existing ? 'Updated' : 'Created'} ${type} preset "${saved.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}${existing ? 'Updated' : 'Created'} ${type} preset "${saved.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ preset: saved, designLibrary }, existing ? 200 : 201);
   }
 
   const presetDeleteMatch = /^\/api\/design\/presets\/([^/]+)$/.exec(path);
   if (presetDeleteMatch && method === 'DELETE') {
-    if (!canWriteDocuments(user, groupRoles)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const presetId = decodeURIComponent(presetDeleteMatch[1]);
     await ensureDesignTables(db);
     const existing = await db
-      .prepare('SELECT id, name, type FROM design_section_presets WHERE id = ?')
+      .prepare('SELECT id, name, type, group_code FROM design_section_presets WHERE id = ?')
       .bind(presetId)
-      .first<{ id: string; name: string; type: string }>();
+      .first<{ id: string; name: string; type: string; group_code: string | null }>();
     if (!existing) return json({ error: '프리셋을 찾을 수 없습니다.' }, 404);
-    await db.prepare('DELETE FROM design_section_presets WHERE id = ?').bind(presetId).run();
+    const groupCode = existing.group_code;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: '프리셋을 찾을 수 없습니다.' }, 404);
+    }
+    await db.prepare('DELETE FROM design_section_presets WHERE id = ? AND group_code IS ?')
+      .bind(presetId, groupCode).run();
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: presetId,
-      detail: `Deleted ${existing.type} preset "${existing.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}Deleted ${existing.type} preset "${existing.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ designLibrary });
   }
 
   if (path === '/api/design/assets' && method === 'POST') {
-    if (!canWriteDocuments(user, groupRoles)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const groupCode = typeof b.groupCode === 'string' && b.groupCode.trim()
+      ? b.groupCode.trim().slice(0, 80)
+      : null;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: 'Group administrator or Super Admin privileges required.' }, 403);
+    }
+    if (groupCode && !(await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(groupCode).first())) {
+      return json({ error: 'Design group not found.' }, 404);
+    }
     const name = String(b.name || '').trim().slice(0, 80);
     const category = normalizeAssetCategory(b.category);
     const dataUrl = typeof b.dataUrl === 'string' ? b.dataUrl.trim() : '';
@@ -3429,6 +3552,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     await ensureDesignTables(db);
     const asset: DesignAsset = {
       id: `ast-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+      groupCode,
       name,
       category,
       dataUrl,
@@ -3440,7 +3564,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     };
     await db
       .prepare(
-        'INSERT INTO design_assets (id, name, category, data_url, mime_type, width, height, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO design_assets (id, name, category, data_url, mime_type, width, height, group_code, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
       .bind(
         asset.id,
@@ -3450,6 +3574,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         asset.mimeType,
         asset.width ?? null,
         asset.height ?? null,
+        asset.groupCode ?? null,
         asset.createdBy,
         asset.createdAt
       )
@@ -3458,66 +3583,101 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: asset.id,
-      detail: `Uploaded ${asset.category} image asset "${asset.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}Uploaded ${asset.category} image asset "${asset.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ asset, designLibrary }, 201);
   }
 
   const assetDeleteMatch = /^\/api\/design\/assets\/([^/]+)$/.exec(path);
   if (assetDeleteMatch && method === 'DELETE') {
-    if (!canWriteDocuments(user, groupRoles)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
-    }
     const assetId = decodeURIComponent(assetDeleteMatch[1]);
     await ensureDesignTables(db);
     const existing = await db
-      .prepare('SELECT id, name, category FROM design_assets WHERE id = ?')
+      .prepare('SELECT id, name, category, group_code FROM design_assets WHERE id = ?')
       .bind(assetId)
-      .first<{ id: string; name: string; category: string }>();
+      .first<{ id: string; name: string; category: string; group_code: string | null }>();
     if (!existing) return json({ error: '이미지를 찾을 수 없습니다.' }, 404);
-    await db.prepare('DELETE FROM design_assets WHERE id = ?').bind(assetId).run();
+    const groupCode = existing.group_code;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: '이미지를 찾을 수 없습니다.' }, 404);
+    }
+    await db.prepare('DELETE FROM design_assets WHERE id = ? AND group_code IS ?')
+      .bind(assetId, groupCode).run();
     await db
-      .prepare('UPDATE design_section_presets SET logo_asset_id = NULL, logo_url = NULL WHERE logo_asset_id = ?')
-      .bind(assetId)
+      .prepare('UPDATE design_section_presets SET logo_asset_id = NULL, logo_url = NULL WHERE logo_asset_id = ? AND group_code IS ?')
+      .bind(assetId, groupCode)
       .run();
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'design_updated',
       targetId: assetId,
-      detail: `Deleted ${existing.category} image asset "${existing.name}"`,
+      detail: `${groupCode ? `[${groupCode}] ` : '[shared] '}Deleted ${existing.category} image asset "${existing.name}"`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ designLibrary });
   }
 
   if (path === '/api/design/defaults' && method === 'POST') {
-    if (!canWriteDocuments(user, groupRoles)) {
-      return json({ error: 'Document author or higher role is required.' }, 403);
+    const body = (await request.json().catch(() => ({}))) as {
+      design?: Partial<DocumentDesign>;
+      groupCode?: string | null;
+    };
+    const groupCode = typeof body.groupCode === 'string' && body.groupCode.trim()
+      ? body.groupCode.trim().slice(0, 80)
+      : null;
+    if (!canManageDesignLibrary(user, groupRoles, groupCode)) {
+      return json({ error: 'Group administrator or Super Admin privileges required.' }, 403);
     }
-    const body = (await request.json().catch(() => ({}))) as { design?: Partial<DocumentDesign> };
+    if (groupCode && !(await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(groupCode).first())) {
+      return json({ error: 'Design group not found.' }, 404);
+    }
     const b = (body.design ?? body ?? {}) as Partial<DocumentDesign>;
-    const currentLib = await loadDesignLibrary(db);
+    const currentLib = await loadDesignLibrary(db, groupCode);
     const next = sanitizeDocumentDesign(b, {
       ...DEFAULT_DOCUMENT_DESIGN,
       ...currentLib.defaultDesign,
     });
-    await db
-      .prepare(
-        "INSERT INTO system_config (key, value, updated_at) VALUES ('default_document_design', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
-      )
-      .bind(JSON.stringify(next), new Date().toISOString())
-      .run();
+    if (!(await designAssetsBelongToScope(
+      db,
+      [next.sealAssetId, next.backgroundAssetId],
+      groupCode
+    )) || !(await designPresetsBelongToScope(
+      db,
+      [next.headerPresetId, next.footerPresetId],
+      groupCode
+    ))) {
+      return json({ error: 'Design references an asset or preset outside this design library.' }, 400);
+    }
+    const updatedAt = new Date().toISOString();
+    if (groupCode) {
+      await db
+        .prepare(
+          `INSERT INTO group_design_defaults (group_code, design_json, updated_by, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(group_code) DO UPDATE SET
+             design_json = excluded.design_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+        )
+        .bind(groupCode, JSON.stringify(next), user.loginId, updatedAt)
+        .run();
+    } else {
+      await db
+        .prepare(
+          "INSERT INTO system_config (key, value, updated_at) VALUES ('default_document_design', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        )
+        .bind(JSON.stringify(next), updatedAt)
+        .run();
+    }
     await insertAudit(db, {
       actorLoginId: user.loginId,
       action: 'design_updated',
-      targetId: 'default-design',
-      detail: 'Updated default official document design configuration',
+      targetId: groupCode ? `default-design:${groupCode}` : 'default-design',
+      detail: `Updated ${groupCode ? `${groupCode} group` : 'shared'} default official document design configuration`,
       jurisdiction: 'GLOBAL',
     });
-    const designLibrary = await loadDesignLibrary(db);
+    const designLibrary = await loadDesignLibrary(db, groupCode);
     return json({ designLibrary });
   }
 

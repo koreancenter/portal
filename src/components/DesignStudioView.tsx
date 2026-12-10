@@ -33,6 +33,7 @@ import type {
   DocumentDesign,
   DocumentFontStyle,
   DocumentHeaderStyle,
+  MemberGroup,
 } from '../types';
 import {
   applyBackgroundAssetToDesign,
@@ -45,11 +46,16 @@ import { OfficialDocPaper } from './OfficialDocPaper';
 interface DesignStudioViewProps {
   t: TranslationDict;
   designLibrary: DesignLibrary;
+  groups: MemberGroup[];
+  isSuperAdmin: boolean;
+  groupCode: string | null;
+  onChangeGroupCode: (groupCode: string | null) => void;
   onSavePreset: (
     payload: Partial<DesignSectionPreset> & { type: 'header' | 'footer'; name: string; html: string }
   ) => Promise<DesignSectionPreset>;
   onDeletePreset: (id: string) => Promise<void>;
   onUploadAsset: (payload: {
+    groupCode?: string | null;
     name: string;
     category: DesignAssetCategory;
     dataUrl: string;
@@ -58,8 +64,8 @@ interface DesignStudioViewProps {
     height?: number;
   }) => Promise<DesignAsset>;
   onDeleteAsset: (id: string) => Promise<void>;
-  onSaveDefaultDesign: (design: DocumentDesign) => Promise<void>;
-  onComposeWithDesign: (design: DocumentDesign) => void;
+  onSaveDefaultDesign: (design: DocumentDesign, groupCode: string | null) => Promise<void>;
+  onComposeWithDesign: (design: DocumentDesign, groupCode: string | null) => void;
 }
 
 type StudioTab = 'headers' | 'footers' | 'assets' | 'approval' | 'background';
@@ -112,6 +118,10 @@ function createEmptyDraft(type: 'header' | 'footer'): PresetDraft {
 export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   t,
   designLibrary,
+  groups,
+  isSuperAdmin,
+  groupCode,
+  onChangeGroupCode,
   onSavePreset,
   onDeletePreset,
   onUploadAsset,
@@ -138,10 +148,6 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   const [baseDesign, setBaseDesign] = useState<DocumentDesign>(() => ({
     ...designLibrary.defaultDesign,
   }));
-
-  useEffect(() => {
-    setBaseDesign({ ...designLibrary.defaultDesign });
-  }, [designLibrary.defaultDesign]);
 
   const [assetName, setAssetName] = useState('');
   const [assetCategory, setAssetCategory] = useState<DesignAssetCategory>('logo');
@@ -295,6 +301,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
       const optimized = await readAndOptimizeImageFile(file, category);
       const cleanDefaultName = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || '이미지';
       const uploaded = await onUploadAsset({
+        groupCode,
         name: customName.trim() || cleanDefaultName,
         category,
         dataUrl: optimized.dataUrl,
@@ -350,7 +357,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     setBaseDesign(next);
     setBusy(true);
     try {
-      await onSaveDefaultDesign(next);
+      await onSaveDefaultDesign(next, groupCode);
       setFeedback(t.design.defaultDesignSavedNotice);
     } catch (err) {
       setError(err instanceof Error ? err.message : '저장 중 오류가 발생했습니다.');
@@ -363,7 +370,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     clearMessages();
     setBusy(true);
     try {
-      await onSaveDefaultDesign(livePreviewDesign);
+      await onSaveDefaultDesign(livePreviewDesign, groupCode);
       setFeedback(t.design.defaultDesignSavedNotice);
     } catch (err) {
       setError(err instanceof Error ? err.message : '기본 디자인 저장 중 오류가 발생했습니다.');
@@ -382,6 +389,15 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
   const iconBtnPrimary =
     'inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-45 transition-colors cursor-pointer shrink-0';
+
+  const canManagePreset = (preset: DesignSectionPreset) =>
+    (preset.groupCode ?? null) === groupCode;
+  const canSaveDraft = (draft: PresetDraft) => {
+    if (!draft.id) return true;
+    const presets = draft.type === 'header' ? designLibrary.headerPresets : designLibrary.footerPresets;
+    const existing = presets.find((preset) => preset.id === draft.id);
+    return Boolean(existing && canManagePreset(existing));
+  };
 
   const renderSectionPresetEditor = (type: 'header' | 'footer') => {
     const presets = type === 'header' ? designLibrary.headerPresets : designLibrary.footerPresets;
@@ -418,6 +434,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
           <div className="divide-y divide-[var(--kcn-border)] rounded-lg border border-[var(--kcn-border)] overflow-hidden">
             {presets.map((preset) => {
               const selected = draft.id === preset.id;
+              const canManage = canManagePreset(preset);
               return (
                 <div
                   key={preset.id}
@@ -465,7 +482,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                         type="button"
                         title={t.design.deletePresetBtn}
                         aria-label={t.design.deletePresetBtn}
-                        disabled={busy}
+                        disabled={busy || !canManage}
                         onClick={() => handleDeleteSectionPreset(preset)}
                         className="inline-flex items-center justify-center w-9 h-9 sm:w-7 sm:h-7 rounded-md text-[var(--kcn-text-muted)] hover:text-[var(--kcn-danger)] hover:bg-[var(--kcn-surface)] cursor-pointer disabled:opacity-45"
                       >
@@ -600,6 +617,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                 <input
                   type="checkbox"
                   checked={draft.isDefault}
+                  disabled={!canSaveDraft(draft)}
                   onChange={(e) => setDraft({ ...draft, isDefault: e.target.checked })}
                   className="w-3.5 h-3.5 accent-[var(--kcn-accent)]"
                 />
@@ -609,7 +627,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !canSaveDraft(draft)}
               title={t.design.savePresetBtn}
               aria-label={t.design.savePresetBtn}
               onClick={() => handleSaveSectionPreset(draft)}
@@ -631,7 +649,25 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
           {t.design.title}
         </h1>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <label className="flex items-center gap-2 text-xs text-[var(--kcn-text-muted)]">
+            <span>{t.design.groupScopeLabel}</span>
+            <select
+              aria-label={t.design.groupScopeLabel}
+              value={groupCode ?? '__shared__'}
+              onChange={(event) =>
+                onChangeGroupCode(event.target.value === '__shared__' ? null : event.target.value)
+              }
+              className="max-w-[220px] rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] px-2.5 py-2 text-sm text-[var(--kcn-text)]"
+            >
+              {isSuperAdmin && <option value="__shared__">{t.design.sharedLibraryOption}</option>}
+              {groups.map((group) => (
+                <option key={group.code} value={group.code}>
+                  {group.name} ({group.code})
+                </option>
+              ))}
+            </select>
+          </label>
           {/* 4-Tab Icon Segmented Control */}
           <div
             role="tablist"
@@ -687,7 +723,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
               type="button"
               title={t.design.useInComposerBtn}
               aria-label={t.design.useInComposerBtn}
-              onClick={() => onComposeWithDesign(livePreviewDesign)}
+              onClick={() => onComposeWithDesign(livePreviewDesign, groupCode)}
               className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors cursor-pointer shrink-0"
             >
               <PenLine className="w-4 h-4" />
@@ -695,6 +731,12 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
           </div>
         </div>
       </div>
+
+      {groupCode && (
+        <p className="text-xs text-[var(--kcn-text-muted)]">
+          {t.design.sharedReadOnlyNotice}
+        </p>
+      )}
 
       {error && (
         <p role="alert" className="text-xs font-medium text-[var(--kcn-danger)]">
@@ -934,7 +976,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || (asset.groupCode ?? null) !== groupCode}
                                 title={t.common.delete}
                                 aria-label={t.common.delete}
                                 onClick={() => handleRemoveAsset(asset)}
@@ -1142,7 +1184,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                           </span>
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || (asset.groupCode ?? null) !== groupCode}
                             title={t.common.delete}
                             aria-label={t.common.delete}
                             onClick={() => handleRemoveAsset(asset)}

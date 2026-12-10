@@ -747,20 +747,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     />
                   </div>
                   <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <label htmlFor="m-branch" className="block text-sm font-semibold text-[var(--kcn-text)]">
-                        {t.members.branchCode}
-                      </label>
-                      <button
-                        type="button"
-                        aria-label={t.members.manageGroups}
-                        title={t.members.manageGroups}
-                        onClick={() => setShowGroupsModal(true)}
-                        className="inline-flex items-center justify-center w-7 h-7 rounded-md border border-[var(--kcn-border)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors cursor-pointer"
-                      >
-                        <FolderCog className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
+                    <label htmlFor="m-branch" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+                      {t.members.branchCode}
+                    </label>
                     <select
                       id="m-branch"
                       value={branchCode}

@@ -24,6 +24,7 @@ function createDb() {
     '0012_announcements.sql',
     '0013_group_roles_and_visibility.sql',
     '0014_attachment_ownership.sql',
+    '0015_group_scoped_design_library.sql',
   ]) {
     migrate(name);
   }
@@ -146,6 +147,82 @@ test('group roles and directory visibility are enforced independently of global 
   assert.equal((await call('/api/groups/HQ/members/viewer', 'PUT', manager, { groupRole: 'author' })).status, 200);
   assert.equal((await call('/api/groups/HQ/members/viewer', 'PUT', manager, { groupRole: 'viewer' })).status, 200);
   assert.equal((await call('/api/groups', 'POST', viewer, { code: 'HQ', name: 'Unauthorized' })).status, 403);
+
+  const groupPreset = await call('/api/design/presets', 'POST', manager, {
+    groupCode: 'HQ', type: 'header', name: 'HQ Letterhead', html: '<p>HQ</p>',
+  });
+  assert.equal(groupPreset.status, 201, await groupPreset.clone().text());
+  const groupPresetId = (await groupPreset.json() as { preset: { id: string; groupCode: string } }).preset;
+  assert.equal(groupPresetId.groupCode, 'HQ');
+  const groupAsset = await call('/api/design/assets', 'POST', manager, {
+    groupCode: 'HQ', name: 'HQ Seal', category: 'seal',
+    dataUrl: 'data:image/png;base64,AA==', mimeType: 'image/png',
+  });
+  assert.equal(groupAsset.status, 201, await groupAsset.clone().text());
+  const groupAssetId = (await groupAsset.json() as { asset: { id: string; groupCode: string } }).asset;
+  assert.equal(groupAssetId.groupCode, 'HQ');
+  assert.equal((await call('/api/design/assets', 'POST', writer, {
+    groupCode: 'HQ', name: 'Author Denied', category: 'logo',
+    dataUrl: 'data:image/png;base64,AA==', mimeType: 'image/png',
+  })).status, 403);
+  assert.equal((await call('/api/design/presets', 'POST', writer, {
+    groupCode: 'HQ', type: 'header', name: 'Author Denied', html: '<p>Denied</p>',
+  })).status, 403);
+  assert.equal((await call('/api/design/presets', 'POST', approver, {
+    groupCode: 'HQ', type: 'header', name: 'Approver Denied', html: '<p>Denied</p>',
+  })).status, 403);
+  assert.equal((await call('/api/design/presets', 'POST', manager, {
+    groupCode: 'SUB', type: 'header', name: 'Cross-Group Denied', html: '<p>Denied</p>',
+  })).status, 403);
+  assert.equal((await call('/api/design/presets', 'POST', manager, {
+    type: 'header', name: 'Global Scope Denied', html: '<p>Denied</p>',
+  })).status, 403);
+  assert.equal((await call(`/api/design/presets/${groupPresetId.id}`, 'DELETE', writer)).status, 404);
+  const sharedPreset = await call('/api/design/presets', 'POST', admin, {
+    type: 'header', name: 'Shared Letterhead', html: '<p>Shared</p>',
+  });
+  assert.equal(sharedPreset.status, 201, await sharedPreset.clone().text());
+  const sharedPresetId = (await sharedPreset.json() as { preset: { id: string } }).preset.id;
+  assert.equal((await call(`/api/design/presets/${sharedPresetId}`, 'DELETE', manager)).status, 404);
+  const groupDefault = await call('/api/design/defaults', 'POST', manager, {
+    groupCode: 'HQ', design: { organizationTitle: 'HQ Official Office' },
+  });
+  assert.equal(groupDefault.status, 200, await groupDefault.clone().text());
+  const subPreset = await call('/api/design/presets', 'POST', admin, {
+    groupCode: 'SUB', type: 'header', name: 'SUB Letterhead', html: '<p>SUB</p>',
+  });
+  assert.equal(subPreset.status, 201, await subPreset.clone().text());
+  const subPresetId = (await subPreset.json() as { preset: { id: string } }).preset.id;
+  assert.equal((await call('/api/design/defaults', 'POST', manager, {
+    groupCode: 'HQ', design: { headerPresetId: subPresetId },
+  })).status, 400);
+  const subAsset = await call('/api/design/assets', 'POST', admin, {
+    groupCode: 'SUB', name: 'SUB Seal', category: 'seal',
+    dataUrl: 'data:image/png;base64,AA==', mimeType: 'image/png',
+  });
+  assert.equal(subAsset.status, 201, await subAsset.clone().text());
+  const subAssetId = (await subAsset.json() as { asset: { id: string } }).asset.id;
+  assert.equal((await call('/api/design/defaults', 'POST', manager, {
+    groupCode: 'HQ', design: { sealAssetId: subAssetId },
+  })).status, 400);
+  assert.equal((await call('/api/design/defaults', 'POST', writer, {
+    groupCode: 'HQ', design: { organizationTitle: 'Unauthorized' },
+  })).status, 403);
+  const managerBootstrap = await call('/api/bootstrap', 'GET', manager);
+  const managerBootstrapData = await managerBootstrap.json() as {
+    designLibrary: { headerPresets: { id: string }[] };
+    designLibraries: Record<string, {
+      headerPresets: { id: string; groupCode: string | null }[];
+      assets: { id: string; groupCode: string | null }[];
+      defaultDesign: { organizationTitle: string };
+    }>;
+  };
+  const groupDesignLibrary = managerBootstrapData.designLibraries.HQ;
+  assert.equal(groupDesignLibrary.defaultDesign.organizationTitle, 'HQ Official Office');
+  assert.ok(groupDesignLibrary.headerPresets.some((preset) => preset.id === groupPresetId.id));
+  assert.ok(groupDesignLibrary.assets.some((asset) => asset.id === groupAssetId.id));
+  assert.ok(!managerBootstrapData.designLibrary.headerPresets.some((preset) => preset.id === groupPresetId.id));
+  assert.ok(!('SUB' in managerBootstrapData.designLibraries));
 
   const pending = await call('/api/documents', 'POST', admin, {
     title: 'Pending', branchCode: 'HQ', status: 'pending_approval',

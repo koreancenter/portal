@@ -76,14 +76,42 @@ interface ComposerViewProps {
   groups: MemberGroup[];
   existingDocuments: OfficialDocument[];
   templates: DocumentTemplate[];
-  designLibrary: DesignLibrary;
+  sharedDesignLibrary: DesignLibrary;
+  designLibraries: Record<string, DesignLibrary>;
   editingDocument: OfficialDocument | null;
   initialTemplate: DocumentTemplate | null;
   initialDesign?: DocumentDesign | null;
+  initialBranchCode?: string | null;
   onSaveDocument: (doc: Partial<OfficialDocument>) => Promise<OfficialDocument | null>;
   onSaveTemplate: (tpl: Omit<DocumentTemplate, 'id' | 'createdAt'>) => Promise<void>;
   onCreateNewDocument: () => void;
   onOpenSavedDocument: (docId: string) => void;
+}
+
+function getDefaultDesign(library: DesignLibrary): DocumentDesign {
+  let resolved: DocumentDesign = {
+    ...DEFAULT_DOCUMENT_DESIGN,
+    ...library.defaultDesign,
+  };
+  if (!resolved.customHeaderHtml && library.headerPresets.length > 0) {
+    const defaultHeader =
+      library.headerPresets.find((preset) => preset.id === resolved.headerPresetId) ||
+      library.headerPresets.find((preset) => preset.isDefault) ||
+      library.headerPresets[0];
+    if (defaultHeader) {
+      resolved = applyHeaderPresetToDesign(resolved, defaultHeader, library.assets);
+    }
+  }
+  if (!resolved.customFooterHtml && library.footerPresets.length > 0) {
+    const defaultFooter =
+      library.footerPresets.find((preset) => preset.id === resolved.footerPresetId) ||
+      library.footerPresets.find((preset) => preset.isDefault) ||
+      library.footerPresets[0];
+    if (defaultFooter) {
+      resolved = applyFooterPresetToDesign(resolved, defaultFooter, library.assets);
+    }
+  }
+  return resolved;
 }
 
 export const ComposerView: React.FC<ComposerViewProps> = ({
@@ -93,16 +121,19 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   groups,
   existingDocuments,
   templates,
-  designLibrary,
+  sharedDesignLibrary,
+  designLibraries,
   editingDocument,
   initialTemplate,
   initialDesign,
+  initialBranchCode,
   onSaveDocument,
   onSaveTemplate,
   onCreateNewDocument,
   onOpenSavedDocument,
 }) => {
   const initialBranch = editingDocument?.branchCode ||
+    (initialBranchCode && groups.some((group) => group.code === initialBranchCode) ? initialBranchCode : '') ||
     (groups.some((group) => group.code === currentUser.branchCode) ? currentUser.branchCode : groups[0]?.code) || 'HQ';
   const defaultAutoNumber = useMemo(
     () =>
@@ -117,6 +148,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   const [docId, setDocId] = useState<string | undefined>(editingDocument?.id);
   const [branchCode, setBranchCode] = useState(initialBranch);
+  const designLibrary = designLibraries[branchCode] ?? sharedDesignLibrary;
   const [approvableMembers, setApprovableMembers] = useState<{ id: string; fullName: string }[]>([]);
   const [approversLoading, setApproversLoading] = useState(true);
   const [approversError, setApproversError] = useState('');
@@ -195,30 +227,16 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     if (initialDesign) {
       return { ...DEFAULT_DOCUMENT_DESIGN, ...initialDesign };
     }
-    let resolved: DocumentDesign = {
-      ...DEFAULT_DOCUMENT_DESIGN,
-      ...designLibrary.defaultDesign,
-    };
-    if (!resolved.customHeaderHtml && designLibrary.headerPresets.length > 0) {
-      const defHeader =
-        designLibrary.headerPresets.find((p) => p.id === resolved.headerPresetId) ||
-        designLibrary.headerPresets.find((p) => p.isDefault) ||
-        designLibrary.headerPresets[0];
-      if (defHeader) {
-        resolved = applyHeaderPresetToDesign(resolved, defHeader, designLibrary.assets);
-      }
-    }
-    if (!resolved.customFooterHtml && designLibrary.footerPresets.length > 0) {
-      const defFooter =
-        designLibrary.footerPresets.find((p) => p.id === resolved.footerPresetId) ||
-        designLibrary.footerPresets.find((p) => p.isDefault) ||
-        designLibrary.footerPresets[0];
-      if (defFooter) {
-        resolved = applyFooterPresetToDesign(resolved, defFooter, designLibrary.assets);
-      }
-    }
-    return resolved;
+    return getDefaultDesign(designLibrary);
   });
+  const handleChangeBranchCode = (nextBranchCode: string) => {
+    setBranchCode(nextBranchCode);
+    if (!editingDocument && !initialTemplate && !initialDesign) {
+      setDesign(
+        getDefaultDesign(designLibraries[nextBranchCode] ?? sharedDesignLibrary)
+      );
+    }
+  };
 
   const [selectedApproverIds, setSelectedApproverIds] = useState<string[]>(() => {
     if (editingDocument?.approvalSteps?.length) {
@@ -1173,7 +1191,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               voiceError={voiceError}
               onChangeDocNumber={setDocNumber}
               onAutoNumber={handleAutoNumber}
-              onChangeBranchCode={setBranchCode}
+              onChangeBranchCode={handleChangeBranchCode}
               onChangeSecurityLevel={setSecurityLevel}
               onChangeTitle={setTitle}
               onChangeSenderOrg={setSenderOrg}

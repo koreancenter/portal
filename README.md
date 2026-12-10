@@ -80,7 +80,8 @@ administrator can post announcements; only the author and root administrator can
 edit or delete one.
 
 Apply `0013_group_roles_and_visibility.sql` and
-`0014_attachment_ownership.sql` before deploying the current Cloudflare API.
+`0014_attachment_ownership.sql` and
+`0015_group_scoped_design_library.sql` before deploying the current Cloudflare API.
 Migration 0013 imports legacy groups and assigns each existing member a role in
 their former group. Super administrators can manage groups and visibility;
 group administrators can manage non-administrator memberships in their own
@@ -98,6 +99,13 @@ uploaded the object, so review sensitive legacy attachments before relying on
 the backfill. The local `server.ts` backend does not yet enforce these new rules.
 The group-management and scoped-approver UI requires the Cloudflare API; the
 local backend does not provide its membership and approver endpoints yet.
+
+Migration 0015 keeps existing document-design presets and assets in the shared
+library and adds group-owned presets, assets, and default designs. Group
+administrators can manage only their own group's library; authors can use it
+when composing. Shared designs remain available as read-only fallbacks to group
+libraries, and saved documents retain their own design snapshots. The local
+`server.ts` backend still uses the shared design library.
 
 Run `npm test` for the automated tests and `npm run lint` for the TypeScript
 check.

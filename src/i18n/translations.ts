@@ -569,6 +569,9 @@ const ko = {
   design: {
     title: '공문 디자인',
     subtitle: '헤더·푸터 프리셋 편집, 로고·직인 이미지 자산, 배경 이미지 및 기본 공문 양식을 통합 관리합니다.',
+    groupScopeLabel: '디자인 라이브러리 범위',
+    sharedLibraryOption: '공용 라이브러리',
+    sharedReadOnlyNotice: '공용 디자인은 복제한 뒤 이 그룹 전용으로 편집할 수 있습니다.',
     tabHeaders: '헤더 관리',
     tabFooters: '푸터 관리',
     tabAssets: '로고 · 직인 · 이미지',
@@ -1210,6 +1213,9 @@ const en: typeof ko = {
   design: {
     title: 'Document Design',
     subtitle: 'Manage reusable header & footer presets, logos, official seals, background images, and default document styles.',
+    groupScopeLabel: 'Design library scope',
+    sharedLibraryOption: 'Shared library',
+    sharedReadOnlyNotice: 'Duplicate a shared design to edit a group-specific copy.',
     tabHeaders: 'Headers',
     tabFooters: 'Footers',
     tabAssets: 'Logos · Seals · Images',
@@ -1851,6 +1857,9 @@ const id: typeof ko = {
   design: {
     title: 'Desain Surat',
     subtitle: 'Kelola preset header & footer, logo, stempel resmi, gambar latar, dan gaya dasar surat resmi.',
+    groupScopeLabel: 'Cakupan pustaka desain',
+    sharedLibraryOption: 'Pustaka bersama',
+    sharedReadOnlyNotice: 'Duplikat desain bersama untuk mengedit salinan khusus grup.',
     tabHeaders: 'Kelola Header',
     tabFooters: 'Kelola Footer',
     tabAssets: 'Logo · Stempel · Gambar',

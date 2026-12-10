@@ -10,3 +10,4 @@ coverage/
 .wrangler/
 .aistudio/
 dev-dist/
+.dev.vars

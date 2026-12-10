@@ -109,6 +109,7 @@ export type DesignLogoPosition = 'left' | 'center' | 'right';
 
 export interface DesignAsset {
   id: string;
+  groupCode?: string | null;
   name: string;
   category: DesignAssetCategory;
   dataUrl: string;
@@ -121,6 +122,7 @@ export interface DesignAsset {
 
 export interface DesignSectionPreset {
   id: string;
+  groupCode?: string | null;
   type: 'header' | 'footer';
   name: string;
   description: string;
@@ -170,6 +172,7 @@ export interface DocumentDesign {
 }
 
 export interface DesignLibrary {
+  groupCode?: string | null;
   headerPresets: DesignSectionPreset[];
   footerPresets: DesignSectionPreset[];
   assets: DesignAsset[];
