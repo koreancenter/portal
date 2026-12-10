@@ -73,7 +73,7 @@ const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
     <div className="space-y-1.5">
       <span className="block text-sm font-semibold">{label}</span>
       <details className="group relative">
-        <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2 text-sm outline-none hover:border-[var(--kcn-text-subtle)] [&::-webkit-details-marker]:hidden">
+        <summary className="flex h-10 min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2 text-sm outline-none hover:border-[var(--kcn-text-subtle)] [&::-webkit-details-marker]:hidden">
           <span className="truncate">{summary}</span>
           <ChevronDown className="h-4 w-4 shrink-0 text-[var(--kcn-text-muted)] transition-transform group-open:rotate-180" />
         </summary>
@@ -374,7 +374,7 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                         ...(event.target.value === 'organization' ? { groupCodes: [] } : {}),
                       })
                     }
-                    className="w-full min-h-10 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2"
+                    className="h-10 min-h-10 w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2"
                   >
                     <option value="organization">{t.announcements.organization}</option>
                     <option value="groups">{t.announcements.groups}</option>
@@ -394,7 +394,7 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                   <select
                     value={editor.priority}
                     onChange={(event) => setEditor({ ...editor, priority: event.target.value as AnnouncementInput['priority'] })}
-                    className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2.5"
+                    className="h-10 min-h-10 w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2"
                   >
                     <option value="normal">{t.announcements.normal}</option>
                     <option value="important">{t.announcements.important}</option>
@@ -422,7 +422,7 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                     type="datetime-local"
                     value={toDateTimeLocal(editor.publishAt)}
                     onChange={(event) => setEditor({ ...editor, publishAt: fromDateTimeLocal(event.target.value) })}
-                    className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2"
+                    className="h-10 min-h-10 w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-3 py-2"
                   />
                 </label>
                 <label className="space-y-1.5">

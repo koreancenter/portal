@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import { apiClient } from '../lib/apiClient';
 import type { GroupMembership, GroupRole, GroupSettings, GroupVisibilityMode, Member, MemberGroup } from '../types';
 import { maskName } from '../utils/privacy';
+import { Badge, Button, Input, Modal, Select } from './ui';
 
 interface MemberGroupsModalProps {
   t: TranslationDict;
@@ -29,13 +30,17 @@ function VisibilityFields({ t, members, maskPii, mode, selected, onModeChange, o
 }) {
   return (
     <div className="space-y-2">
-      <label htmlFor={`${prefix}-visibility`} className="block text-sm font-semibold">{t.members.groupVisibility}</label>
-      <select id={`${prefix}-visibility`} value={mode} onChange={(e) => onModeChange(e.target.value as GroupVisibilityMode)}
-        className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-2 text-sm">
-        <option value="own_group">{t.members.groupVisibilityOwn}</option>
-        <option value="all">{t.members.groupVisibilityAll}</option>
-        <option value="custom">{t.members.groupVisibilityCustom}</option>
-      </select>
+      <Select
+        id={`${prefix}-visibility`}
+        label={t.members.groupVisibility}
+        value={mode}
+        onChange={(e) => onModeChange(e.target.value as GroupVisibilityMode)}
+        options={[
+          { value: 'own_group', label: t.members.groupVisibilityOwn },
+          { value: 'all', label: t.members.groupVisibilityAll },
+          { value: 'custom', label: t.members.groupVisibilityCustom },
+        ]}
+      />
       {mode === 'custom' && (
         <fieldset className="max-h-36 overflow-y-auto rounded-lg border border-[var(--kcn-border)] p-2">
           <legend className="text-xs font-semibold">{t.members.groupVisibleMembers}</legend>
@@ -71,14 +76,6 @@ export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
 
   useEffect(() => {
     if (!selectedCode || !groups.some((group) => group.code === selectedCode)) {
@@ -161,19 +158,33 @@ export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
   const availableMembers = members.filter((member) =>
     member.status === 'active' && !memberships.some((membership) => membership.memberId === member.id) &&
     (isAdmin || member.role !== 'admin'));
-  const fieldClass = 'w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-2 text-sm';
-  const buttonClass = 'rounded-lg border border-[var(--kcn-border-strong)] px-3 py-2 text-sm hover:border-[var(--kcn-accent)] disabled:opacity-50';
   const memberName = (member: Member) => maskPii ? maskName(member.fullName) : member.fullName;
+  const closeModal = () => {
+    if (!busy) onClose();
+  };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={t.members.groupModalTitle}
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">
-      <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] text-[var(--kcn-text)] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[var(--kcn-border)] px-5 py-4">
-          <h2 className="text-xl font-bold">{t.members.groupModalTitle}</h2>
-          <button type="button" disabled={busy} onClick={onClose} aria-label={t.common.close}><X className="h-5 w-5" /></button>
+    <Modal
+      isOpen
+      size="xl"
+      title={t.members.groupModalTitle}
+      titleId="member-groups-modal-title"
+      closeLabel={t.common.close}
+      closeDisabled={busy}
+      onClose={closeModal}
+      onBackdropClick={false}
+      overlayClassName="!z-[60]"
+      backdropClassName="!bg-black/70"
+      className="!max-w-2xl !max-h-[86vh] text-[var(--kcn-text)]"
+      footer={
+        <div className="text-right">
+          <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+            {t.common.close}
+          </Button>
         </div>
-        <div className="space-y-5 overflow-y-auto p-5">
+      }
+    >
+      <div className="space-y-5">
           {isAdmin && (
             <form className="space-y-3 rounded-lg border border-[var(--kcn-border)] p-3" onSubmit={async (e) => {
               e.preventDefault();
@@ -188,40 +199,67 @@ export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
             }}>
               <h3 className="font-semibold">{t.members.addGroupBtn}</h3>
               <div className="grid gap-2 sm:grid-cols-2">
-                <label className="text-sm">{t.members.groupCodeLabel}
-                  <input value={newCode} maxLength={10} onChange={(e) => setNewCode(e.target.value.toUpperCase())} className={fieldClass} placeholder={t.members.groupCodePlaceholder} />
-                </label>
-                <label className="text-sm">{t.members.groupNameLabel}
-                  <input value={newName} maxLength={40} onChange={(e) => setNewName(e.target.value)} className={fieldClass} placeholder={t.members.groupNamePlaceholder} />
-                </label>
+                <Input
+                  id="new-group-code"
+                  label={t.members.groupCodeLabel}
+                  value={newCode}
+                  maxLength={10}
+                  onChange={(e) => setNewCode(e.target.value.toUpperCase())}
+                  placeholder={t.members.groupCodePlaceholder}
+                />
+                <Input
+                  id="new-group-name"
+                  label={t.members.groupNameLabel}
+                  value={newName}
+                  maxLength={40}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder={t.members.groupNamePlaceholder}
+                />
               </div>
               <VisibilityFields t={t} members={members} maskPii={maskPii} mode={newMode} selected={newVisibleIds} onModeChange={setNewMode} onSelectedChange={setNewVisibleIds} prefix="new-group" />
-              <button type="submit" disabled={busy} className={buttonClass}><Plus className="mr-1 inline h-4 w-4" />{t.members.addGroupBtn}</button>
+              <Button type="submit" disabled={busy} variant="primary">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {t.members.addGroupBtn}
+              </Button>
             </form>
           )}
           {groups.length > 0 && (
             <div className="space-y-3">
-              <label htmlFor="managed-group" className="block text-sm font-semibold">{t.members.branchCode}</label>
-              <select id="managed-group" value={selectedCode} disabled={busy} onChange={(e) => setSelectedCode(e.target.value)} className={fieldClass}>
-                {groups.map((group) => <option key={group.code} value={group.code}>{group.code} — {group.name}</option>)}
-              </select>
+              <Select
+                id="managed-group"
+                label={t.members.branchCode}
+                value={selectedCode}
+                disabled={busy}
+                onChange={(e) => setSelectedCode(e.target.value)}
+                options={groups.map((group) => ({
+                  value: group.code,
+                  label: `${group.code} — ${group.name}`,
+                }))}
+              />
               {loading && <p role="status">{t.common.loading}</p>}
               {isAdmin && settings && !loading && (
                 <div className="space-y-3 rounded-lg border border-[var(--kcn-border)] p-3">
-                  <label className="block text-sm">{t.members.groupNameLabel}
-                    <input value={settings.name} maxLength={40} onChange={(e) => setSettings({ ...settings, name: e.target.value })} className={fieldClass} />
-                  </label>
+                  <Input
+                    id="edit-group-name"
+                    label={t.members.groupNameLabel}
+                    value={settings.name}
+                    maxLength={40}
+                    onChange={(e) => setSettings({ ...settings, name: e.target.value })}
+                  />
                   <VisibilityFields t={t} members={members} maskPii={maskPii} mode={settings.visibilityMode} selected={settings.visibleMemberIds}
                     onModeChange={(visibilityMode) => setSettings({ ...settings, visibilityMode })}
                     onSelectedChange={(visibleMemberIds) => setSettings({ ...settings, visibleMemberIds })} prefix="edit-group" />
                   <div className="flex gap-2">
-                    <button type="button" disabled={busy} className={buttonClass} onClick={() => void saveGroup(settings)}>{t.members.saveGroupBtn}</button>
-                    <button type="button" disabled={busy || groups.length <= 1} className={buttonClass} onClick={async () => {
+                    <Button type="button" variant="secondary" disabled={busy} onClick={() => void saveGroup(settings)}>{t.members.saveGroupBtn}</Button>
+                    <Button type="button" variant="danger" disabled={busy || groups.length <= 1} onClick={async () => {
                       setBusy(true); setError('');
                       try { await onDeleteGroup(selectedCode); }
                       catch (err) { setError(err instanceof Error ? err.message : t.members.groupDeleteError); }
                       finally { setBusy(false); }
-                    }}><Trash2 className="mr-1 inline h-4 w-4" />{t.members.deleteGroupBtn}</button>
+                    }}>
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      {t.members.deleteGroupBtn}
+                    </Button>
                   </div>
                 </div>
               )}
@@ -234,37 +272,64 @@ export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
                       const locked = !isAdmin && (membership.groupRole === 'group_admin' || !member || member.role === 'admin');
                       return <li key={membership.memberId} className="flex flex-wrap items-center gap-2">
                         <span className="min-w-0 flex-1 text-sm">{member ? `${memberName(member)} (${member.loginId})` : membership.memberId}</span>
-                        <select aria-label={`${t.members.role} ${member ? memberName(member) : membership.memberId}`} value={membership.groupRole} disabled={busy || locked}
-                          onChange={(e) => void changeMembership(membership.memberId, e.target.value as GroupRole)} className={fieldClass + ' !w-auto'}>
-                          {membership.groupRole === 'group_admin' && !isAdmin && <option value="group_admin">{roleLabel('group_admin')}</option>}
-                          {availableRoles.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
-                        </select>
-                        <button type="button" className={buttonClass} disabled={busy || locked}
+                        <Badge variant={membership.groupRole === 'group_admin' ? 'accent' : 'default'}>
+                          {roleLabel(membership.groupRole)}
+                        </Badge>
+                        <Select
+                          aria-label={`${t.members.role} ${member ? memberName(member) : membership.memberId}`}
+                          value={membership.groupRole}
+                          disabled={busy || locked}
+                          onChange={(e) => void changeMembership(membership.memberId, e.target.value as GroupRole)}
+                          className="!w-auto"
+                          options={[
+                            ...(membership.groupRole === 'group_admin' && !isAdmin
+                              ? [{ value: 'group_admin', label: roleLabel('group_admin') }]
+                              : []),
+                            ...availableRoles.map((role) => ({ value: role, label: roleLabel(role) })),
+                          ]}
+                        />
+                        <Button type="button" variant="secondary" size="sm" disabled={busy || locked}
                           aria-label={`${t.members.groupRemoveMember} ${member ? memberName(member) : membership.memberId}`}
-                          onClick={() => void changeMembership(membership.memberId, null)}><Trash2 className="h-4 w-4" /></button>
+                          onClick={() => void changeMembership(membership.memberId, null)}>
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </Button>
                       </li>;
                     })}
                   </ul>
                   <div className="flex flex-wrap gap-2">
-                    <select aria-label={t.members.groupSelectMember} value={memberId} onChange={(e) => setMemberId(e.target.value)} className={fieldClass + ' !w-auto flex-1'}>
-                      <option value="">{t.members.groupSelectMember}</option>
-                      {availableMembers.map((member) => <option key={member.id} value={member.id}>{memberName(member)} ({member.loginId})</option>)}
-                    </select>
-                    <select aria-label={t.members.role} value={newRole} onChange={(e) => setNewRole(e.target.value as GroupRole)} className={fieldClass + ' !w-auto'}>
-                      {availableRoles.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
-                    </select>
-                    <button type="button" disabled={busy || !memberId} className={buttonClass} onClick={() => void changeMembership(memberId, newRole)}>{t.members.groupAddMember}</button>
+                    <Select
+                      aria-label={t.members.groupSelectMember}
+                      value={memberId}
+                      onChange={(e) => setMemberId(e.target.value)}
+                      className="!w-auto flex-1"
+                      options={[
+                        { value: '', label: t.members.groupSelectMember },
+                        ...availableMembers.map((member) => ({
+                          value: member.id,
+                          label: `${memberName(member)} (${member.loginId})`,
+                        })),
+                      ]}
+                    />
+                    <Select
+                      aria-label={t.members.role}
+                      value={newRole}
+                      onChange={(e) => setNewRole(e.target.value as GroupRole)}
+                      className="!w-auto"
+                      options={availableRoles.map((role) => ({
+                        value: role,
+                        label: roleLabel(role),
+                      }))}
+                    />
+                    <Button type="button" disabled={busy || !memberId} onClick={() => void changeMembership(memberId, newRole)}>
+                      {t.members.groupAddMember}
+                    </Button>
                   </div>
                 </div>
               )}
             </div>
           )}
           {error && <p role="alert" className="text-sm text-[var(--kcn-danger)]">{error}</p>}
-        </div>
-        <div className="border-t border-[var(--kcn-border)] px-5 py-3 text-right">
-          <button type="button" disabled={busy} onClick={onClose} className={buttonClass}>{t.common.close}</button>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 };
