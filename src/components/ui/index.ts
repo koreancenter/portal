@@ -3,3 +3,4 @@ export { Modal, type ModalSize } from './Modal';
 export { Input } from './Input';
 export { Select } from './Select';
 export { Badge, type BadgeVariant } from './Badge';
+export { SectionCard } from './SectionCard';

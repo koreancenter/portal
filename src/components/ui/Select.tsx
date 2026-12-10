@@ -39,7 +39,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
           ref={ref}
           id={id}
           disabled={disabled}
-          className={`w-full rounded-lg border bg-[var(--kcn-surface)] px-3 py-2 text-sm text-[var(--kcn-text)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--kcn-accent)] disabled:opacity-50 disabled:cursor-not-allowed ${
+          className={`w-full rounded-md border bg-[var(--kcn-surface)] px-3 py-2 text-sm text-[var(--kcn-text)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--kcn-accent)] disabled:opacity-50 disabled:cursor-not-allowed ${
             error
               ? 'border-[var(--kcn-danger)] focus-visible:border-[var(--kcn-danger)]'
               : 'border-[var(--kcn-border)] focus-visible:border-[var(--kcn-accent)]'

@@ -652,7 +652,7 @@ export default function App() {
     return (
       <Suspense
         fallback={
-          <div className="min-h-screen bg-[var(--kcn-bg)] text-[var(--kcn-text-muted)] flex items-center justify-center text-sm font-mono">
+          <div className="min-h-screen bg-[var(--kcn-bg)] text-[var(--kcn-text-muted)] flex items-center justify-center text-sm">
             {t.common.loading}
           </div>
         }
@@ -778,7 +778,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2.5 text-base truncate">
-              <span className="hidden sm:inline font-mono text-sm font-medium text-[var(--kcn-text-muted)]">
+              <span className="hidden sm:inline text-sm font-medium text-[var(--kcn-text-muted)]">
                 {t.brandShort}
               </span>
               <span className="hidden sm:inline text-[var(--kcn-text-subtle)]" aria-hidden="true">/</span>
@@ -795,7 +795,7 @@ export default function App() {
           <WorkspaceErrorBoundary resetKey={activeTab}>
             <Suspense
               fallback={
-                <div className="min-h-[320px] flex items-center justify-center text-sm font-mono text-[var(--kcn-text-muted)]">
+                <div className="min-h-[320px] flex items-center justify-center text-sm text-[var(--kcn-text-muted)]">
                   {t.common.loading}
                 </div>
               }

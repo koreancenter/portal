@@ -31,9 +31,13 @@ This document defines mandatory UI design patterns, component standards, and cod
   - Variants: `default`, `accent`, `ok` (green), `warn` (amber), `danger` (red)
   - Example: `<Badge variant="ok">Approved</Badge>` for document statuses or `<Badge variant="accent">Member</Badge>` for roles
 
+- **SectionCard**: Use for related rows that belong together
+  - Provides one rounded, 1px-bordered surface with subtle `divide-y` separators
+  - Example: `<SectionCard><div className="p-4">First row</div><div className="p-4">Second row</div></SectionCard>`
+
 **Import from `src/components/ui/index.ts`:**
 ```typescript
-import { Button, Modal, Input, Select, Badge } from '@/components/ui';
+import { Button, Modal, Input, Select, Badge, SectionCard } from '@/components/ui';
 ```
 
 ## 2. Design Tokens — Use CSS Custom Properties
@@ -70,6 +74,9 @@ The portal follows a **flat, minimalist aesthetic** without unnecessary visual d
 - **No unnecessary shadows**: Use `shadow-2xl` only on modals/popovers. Never on cards unless they float.
 - **No gradients**: Gradients complicate maintenance. Use solid `--kcn-*` colors.
 - **No decorative elements**: Icons and visuals must serve a purpose. No ornamental graphics.
+- **Subtle borders**: Prefer 1px hairline borders with low-contrast `--kcn-border` and `--kcn-border-strong` tokens.
+- **Grouped lists**: Prefer a single bordered `SectionCard` with `divide-y` rows over several stacked bordered cards.
+- **Monospace restraint**: Reserve `font-mono` for identifiers, document numbers, timestamps, hashes, and technical values. Use the primary sans-serif font for labels, metadata, descriptions, and status text.
 - **Consistent spacing**: Use Tailwind spacing scale (`px-4`, `py-2`, `gap-3`, `space-y-2`). Never hardcoded values.
 - **Readable typography**: Respect font hierarchy (body, secondary, muted). Keep line heights at 1.4–1.75.
 
@@ -184,6 +191,7 @@ src/
 │   │   ├── Input.tsx
 │   │   ├── Select.tsx
 │   │   ├── Badge.tsx
+│   │   ├── SectionCard.tsx
 │   │   └── index.ts                 ← Barrel export
 │   ├── YourFeatureComponent.tsx     ← Feature-specific components
 │   └── ...

@@ -76,10 +76,10 @@ export const Modal: React.FC<ModalProps> = ({
         aria-hidden="true"
       />
       <div
-        className={`relative z-10 w-full ${sizeClasses[size]} max-h-[min(90vh,600px)] flex flex-col overflow-hidden rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] shadow-2xl ${className}`}
+        className={`relative z-10 w-full ${sizeClasses[size]} max-h-[min(90vh,600px)] flex flex-col overflow-hidden rounded-xl border border-[var(--kcn-border)] bg-[var(--kcn-surface)] shadow-2xl ${className}`}
       >
         {title && (
-          <div className="shrink-0 flex items-center justify-between gap-4 border-b border-[var(--kcn-border)] px-6 py-4">
+          <div className="shrink-0 flex items-center justify-between gap-4 border-b border-[var(--kcn-border)] px-5 py-3.5">
             <h2
               id={titleId}
               className="text-lg font-bold tracking-tight text-[var(--kcn-text)]"
@@ -97,9 +97,9 @@ export const Modal: React.FC<ModalProps> = ({
             </button>
           </div>
         )}
-        <div className="overflow-y-auto flex-1 px-6 py-4">{children}</div>
+        <div className="overflow-y-auto flex-1 px-5 py-4">{children}</div>
         {footer && (
-          <div className="shrink-0 border-t border-[var(--kcn-border)] bg-[var(--kcn-surface-alt)] px-6 py-4">
+          <div className="shrink-0 border-t border-[var(--kcn-border)] px-5 py-3.5">
             {footer}
           </div>
         )}
