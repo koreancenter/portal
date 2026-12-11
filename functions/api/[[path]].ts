@@ -2670,6 +2670,113 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ member, issuedCredentials: { loginId, temporaryPassword: tempPassword } }, 201);
   }
 
+  const memberUpdateMatch = /^\/api\/members\/([^/]+)$/.exec(path);
+  if (memberUpdateMatch && method === 'PATCH') {
+    const memberId = decodeURIComponent(memberUpdateMatch[1]);
+    const body = await readJsonObject(request);
+    if (!body) return json({ error: 'Member update payload must be a JSON object.' }, 400);
+    const profileFields = ['fullName', 'email', 'phone', 'organization', 'title'];
+    const adminFields = [...profileFields, 'branchCode', 'role'];
+    const allowedFields = new Set(isAdmin ? adminFields : profileFields);
+    const keys = Object.keys(body);
+    if (keys.length === 0 || keys.some((key) => !allowedFields.has(key))) {
+      const forbiddenField = keys.some((key) => !profileFields.includes(key));
+      return json(
+        { error: 'Invalid member update fields.' },
+        !isAdmin && forbiddenField ? 403 : 400
+      );
+    }
+    const stringFields = isAdmin ? [...profileFields, 'branchCode'] : profileFields;
+    if (keys.some((key) => stringFields.includes(key) && typeof body[key] !== 'string')) {
+      return json({ error: 'Member profile fields must be strings.' }, 400);
+    }
+
+    const row = await db.prepare('SELECT * FROM members WHERE id = ?').bind(memberId).first();
+    if (!row || row.status === 'anonymized') {
+      return json({ error: 'Active member not found.' }, 404);
+    }
+    const member = rowToMember(row);
+    if (!isAdmin) {
+      const sharedGroup = await db.prepare(`SELECT 1
+        FROM group_memberships editor
+        INNER JOIN group_memberships target ON target.group_code = editor.group_code
+        WHERE editor.member_id = ? AND editor.group_role = 'group_admin' AND target.member_id = ?
+        LIMIT 1`)
+        .bind(user.id, memberId)
+        .first();
+      if (!sharedGroup || member.role === 'admin') {
+        return json({ error: 'You may only edit profile details for members of your groups.' }, 403);
+      }
+    }
+
+    const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : member.fullName;
+    const email = typeof body.email === 'string' ? body.email.trim() : member.email;
+    const organization = typeof body.organization === 'string' ? body.organization.trim() : member.organization;
+    if (!fullName || !email || !email.includes('@') || !organization) {
+      return json({ error: 'Full name, valid email, and organization are required.' }, 400);
+    }
+    const role = body.role === undefined ? member.role : body.role;
+    if (role !== 'admin' && role !== 'approver' && role !== 'author' && role !== 'member') {
+      return json({ error: 'Invalid portal role.' }, 400);
+    }
+    const branchCode = typeof body.branchCode === 'string' ? body.branchCode.trim().toUpperCase() : member.branchCode;
+    let branchName = member.branchName;
+    if (branchCode !== member.branchCode) {
+      const group = await db.prepare('SELECT name FROM member_groups WHERE code = ?').bind(branchCode)
+        .first<{ name: string }>();
+      if (!group) return json({ error: 'Member group not found.' }, 400);
+      branchName = group.name;
+    }
+
+    const updatedAt = new Date().toISOString();
+    const updated: Member = {
+      ...member,
+      fullName,
+      email,
+      phone: typeof body.phone === 'string' ? body.phone.trim() : member.phone,
+      organization,
+      title: typeof body.title === 'string' ? body.title.trim() : member.title,
+      branchCode,
+      branchName,
+      role,
+      updatedAt,
+    };
+    const statements = [
+      db.prepare(`UPDATE members SET full_name = ?, email = ?, phone = ?, organization = ?, title = ?,
+        branch_code = ?, branch_name = ?, role = ?, updated_at = ? WHERE id = ?`)
+        .bind(
+          updated.fullName,
+          updated.email,
+          updated.phone,
+          updated.organization,
+          updated.title,
+          updated.branchCode,
+          updated.branchName,
+          updated.role,
+          updated.updatedAt,
+          updated.id
+        ),
+    ];
+    if (branchCode !== member.branchCode) {
+      statements.push(
+        db.prepare('DELETE FROM group_memberships WHERE member_id = ? AND group_code = ?')
+          .bind(member.id, member.branchCode),
+        db.prepare(`INSERT INTO group_memberships (group_code, member_id, group_role, created_at)
+          VALUES (?, ?, 'viewer', ?) ON CONFLICT(group_code, member_id) DO NOTHING`)
+          .bind(branchCode, member.id, updatedAt)
+      );
+    }
+    await db.batch(statements);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'member_updated',
+      targetId: member.id,
+      detail: `Updated member fields: ${keys.join(', ')}`,
+      jurisdiction: member.jurisdiction,
+    });
+    return json({ member: updated });
+  }
+
   // Members: Reset password (Admin & Author; non-admin cannot reset admin accounts)
   const resetPwMatch = /^\/api\/members\/([^/]+)\/reset-password$/.exec(path);
   if (resetPwMatch && method === 'POST') {

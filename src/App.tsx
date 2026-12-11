@@ -79,6 +79,7 @@ import type {
   Member,
   MemberGroup,
   MemberRole,
+  MemberUpdatePayload,
   OfficialDocument,
   PrivacyAuditEntry,
   ThemeId,
@@ -440,6 +441,14 @@ export default function App() {
     const res = await apiClient.resetMemberPassword(memberId);
     syncFromServer();
     return res.issuedCredentials;
+  };
+
+  const handleUpdateMember = async (memberId: string, payload: MemberUpdatePayload) => {
+    const res = await apiClient.updateMember(memberId, payload);
+    const updated = members.map((member) => (member.id === memberId ? res.member : member));
+    setMembers(updated);
+    await localDb.saveMembers(updated);
+    syncFromServer();
   };
 
   const handleAnonymizeMember = async (memberId: string) => {
@@ -880,6 +889,7 @@ export default function App() {
                 maskPii={maskPii}
                 onToggleMaskPii={handleToggleMaskPii}
                 onCreateMember={handleCreateMember}
+                onUpdateMember={handleUpdateMember}
                 onResetPassword={handleResetPassword}
                 onAnonymizeMember={handleAnonymizeMember}
                 onExportMemberJson={handleExportMemberJson}

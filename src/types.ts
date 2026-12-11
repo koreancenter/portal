@@ -52,6 +52,9 @@ export interface Member {
   updatedAt: string;
 }
 
+export type MemberUpdatePayload = Pick<Member, 'fullName' | 'email' | 'phone' | 'organization' | 'title'> &
+  Partial<Pick<Member, 'branchCode' | 'role'>>;
+
 export type AnnouncementPriority = 'normal' | 'important' | 'urgent';
 export type AnnouncementStatus = 'draft' | 'published' | 'archived';
 export type AnnouncementAudienceScope = 'organization' | 'groups';
@@ -373,6 +376,7 @@ export interface PrivacyAuditEntry {
   actorLoginId: string;
   action:
     | 'member_created'
+    | 'member_updated'
     | 'password_reset'
     | 'password_changed'
     | 'password_reset_requested'

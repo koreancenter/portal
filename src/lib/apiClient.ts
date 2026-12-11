@@ -13,6 +13,7 @@ import type {
   DocumentReviewItem,
   Member,
   MemberGroup,
+  MemberUpdatePayload,
   GroupSettings,
   GroupMembership,
   GroupRole,
@@ -246,6 +247,12 @@ export const apiClient = {
       issuedCredentials: { loginId: string; temporaryPassword: string };
     }>('/api/members', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateMember(memberId: string, payload: MemberUpdatePayload) {
+    return apiFetch<{ member: Member }>(`/api/members/${encodeURIComponent(memberId)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
