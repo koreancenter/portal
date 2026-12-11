@@ -52,6 +52,9 @@ export interface Member {
   updatedAt: string;
 }
 
+export type MemberUpdatePayload = Pick<Member, 'fullName' | 'email' | 'phone' | 'organization' | 'title'> &
+  Partial<Pick<Member, 'branchCode' | 'role'>>;
+
 export type AnnouncementPriority = 'normal' | 'important' | 'urgent';
 export type AnnouncementStatus = 'draft' | 'published' | 'archived';
 export type AnnouncementAudienceScope = 'organization' | 'groups';
@@ -89,6 +92,46 @@ export type AnnouncementInput = Pick<
   | 'publishAt'
   | 'expiresAt'
 >;
+
+export type ScheduleEventScope = 'org' | 'group';
+
+export interface ScheduleDocumentReference {
+  id: string;
+  docNumber: string;
+  title: string;
+  status: DocumentStatus;
+  branchCode: string;
+}
+
+export interface ScheduleEvent {
+  id: string;
+  title: string;
+  description: string;
+  isAllDay: boolean;
+  startAt: string;
+  endAt: string;
+  timezone: string;
+  scope: ScheduleEventScope;
+  groupIds: string[];
+  documents: ScheduleDocumentReference[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleEventInput {
+  title: string;
+  description?: string;
+  isAllDay?: boolean;
+  startAt: string;
+  endAt: string;
+  timezone?: string;
+  scope?: ScheduleEventScope;
+  groupIds?: string[];
+  documentIds?: string[];
+}
+
+export type ScheduleEventUpdateInput = Partial<ScheduleEventInput>;
 
 export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
 export type DocumentDirection = 'outbound' | 'inbound';
@@ -333,6 +376,7 @@ export interface PrivacyAuditEntry {
   actorLoginId: string;
   action:
     | 'member_created'
+    | 'member_updated'
     | 'password_reset'
     | 'password_changed'
     | 'password_reset_requested'
@@ -354,6 +398,9 @@ export interface PrivacyAuditEntry {
     | 'announcement_created'
     | 'announcement_updated'
     | 'announcement_deleted'
+    | 'schedule_event_created'
+    | 'schedule_event_updated'
+    | 'schedule_event_deleted'
     | 'design_updated';
   targetId: string;
   detail: string;

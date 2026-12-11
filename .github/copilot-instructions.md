@@ -31,14 +31,26 @@ This document defines mandatory UI design patterns, component standards, and cod
   - Variants: `default`, `accent`, `ok` (green), `warn` (amber), `danger` (red)
   - Example: `<Badge variant="ok">Approved</Badge>` for document statuses or `<Badge variant="accent">Member</Badge>` for roles
 
+- **PageHeader**: Required at the top of every top-level portal view, outside any card container
+  - Props: `title`, optional `badge`, `subtitle`, and right-aligned `actions`
+  - Use `SectionCard` only for grouping content below the page header
+
 - **SectionCard**: Use for related rows that belong together
   - Provides one rounded, 1px-bordered surface with subtle `divide-y` separators
   - Example: `<SectionCard><div className="p-4">First row</div><div className="p-4">Second row</div></SectionCard>`
 
 **Import from `src/components/ui/index.ts`:**
 ```typescript
-import { Button, Modal, Input, Select, Badge, SectionCard } from '@/components/ui';
+import { Button, Modal, Input, Select, Badge, PageHeader, SectionCard } from '@/components/ui';
 ```
+
+### Button Hierarchy and PageHeader Actions
+
+- **Primary calls to action** (Add Member, New Announcement, New Document, Create Event) must use `<Button variant="primary">` with an icon and a visible, clearly localized text label. Never use an icon-only primary button.
+- **Secondary or section actions** (Group Management, Edit, Export) use `<Button variant="secondary">` with an icon and text. Icon-only controls are allowed only in dense toolbars or tables where space is constrained, and must include localized `aria-label` and `title` text.
+- **Utility toggles** (PII mask/unmask, refresh) use `secondary` or `ghost` buttons at the same size as other actions in the header.
+- **Destructive actions** (Delete) use `<Button variant="danger">` with an icon and visible text.
+- Every button in `PageHeader` actions must use the same size (`md`) and align vertically. The actions container must wrap with `flex items-center gap-2 flex-wrap` so longer English and Indonesian labels remain usable on narrow screens.
 
 ## 2. Design Tokens — Use CSS Custom Properties
 
@@ -76,6 +88,7 @@ The portal follows a **flat, minimalist aesthetic** without unnecessary visual d
 - **No decorative elements**: Icons and visuals must serve a purpose. No ornamental graphics.
 - **Subtle borders**: Prefer 1px hairline borders with low-contrast `--kcn-border` and `--kcn-border-strong` tokens.
 - **Grouped lists**: Prefer a single bordered `SectionCard` with `divide-y` rows over several stacked bordered cards.
+- **Page headers**: Every top-level portal view must start with `PageHeader` outside any card container. Use `SectionCard` only for grouped content below the header.
 - **Monospace restraint**: Reserve `font-mono` for identifiers, document numbers, timestamps, hashes, and technical values. Use the primary sans-serif font for labels, metadata, descriptions, and status text.
 - **Consistent spacing**: Use Tailwind spacing scale (`px-4`, `py-2`, `gap-3`, `space-y-2`). Never hardcoded values.
 - **Readable typography**: Respect font hierarchy (body, secondary, muted). Keep line heights at 1.4–1.75.
@@ -191,6 +204,7 @@ src/
 │   │   ├── Input.tsx
 │   │   ├── Select.tsx
 │   │   ├── Badge.tsx
+│   │   ├── PageHeader.tsx
 │   │   ├── SectionCard.tsx
 │   │   └── index.ts                 ← Barrel export
 │   ├── YourFeatureComponent.tsx     ← Feature-specific components

@@ -35,6 +35,7 @@ import { collectAvailableTags, filterDocuments } from '../utils/docNumber';
 import { DOCUMENT_LANGUAGES, getDocumentContent, getDocumentLanguages } from '../utils/documentLanguages';
 import { sanitizePdfPathSegment } from '../utils/officialPdf';
 import { canMutateDocument } from '../utils/groupPermissions';
+import { Button, PageHeader } from './ui';
 import {
   downloadPdfBlob,
   downloadPdfFromBase64,
@@ -312,10 +313,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Header */}
-      <div className="border-b border-[var(--kcn-border-strong)] pb-4 sm:pb-5">
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)]">{t.documents.title}</h1>
-      </div>
+      <PageHeader title={t.documents.title} />
 
       {/* Search & Segmented Filters */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3">
@@ -439,27 +437,27 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
               </label>
 
               {selectedIds.length > 0 && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <Button
                     type="button"
                     disabled={busy}
-                    aria-label={t.documents.bulkArchiveBtn}
-                    title={t.documents.bulkArchiveBtn}
+                    variant="secondary"
+                    size="sm"
                     onClick={handleBulkArchive}
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:text-[var(--kcn-accent)] disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     <Archive className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                  {currentUser.role === 'admin' && <button
+                    {t.documents.bulkArchiveBtn}
+                  </Button>
+                  {currentUser.role === 'admin' && <Button
                     type="button"
                     disabled={busy}
-                    aria-label={t.documents.bulkDeleteBtn}
-                    title={t.documents.bulkDeleteBtn}
+                    variant="danger"
+                    size="sm"
                     onClick={() => setShowBulkDeleteModal(true)}
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[var(--kcn-danger)]/60 bg-[var(--kcn-surface)] text-[var(--kcn-danger)] hover:border-[var(--kcn-danger)] hover:bg-[var(--kcn-danger)]/10 disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
-                  </button>}
+                    {t.documents.bulkDeleteBtn}
+                  </Button>}
                 </div>
               )}
             </div>

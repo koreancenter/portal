@@ -3,6 +3,7 @@ import { RefreshCw, Trash2 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import type { DocumentTemplate, PrivacyAuditEntry } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { Button, PageHeader } from './ui';
 
 interface SettingsViewProps {
   t: TranslationDict;
@@ -34,9 +35,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="space-y-9">
-      <div className="border-b border-[var(--kcn-border)] pb-6">
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)]">{t.settings.title}</h1>
-      </div>
+      <PageHeader title={t.settings.title} />
 
       {/* Saved Official Document Templates */}
       <section className="space-y-4">
@@ -118,15 +117,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <section className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-lg font-bold tracking-tight text-[var(--kcn-text)]">{t.settings.infraHeading}</h2>
-            <button
+            <Button
               type="button"
-              aria-label={t.common.syncNow}
-              title={t.common.syncNow}
+              variant="secondary"
+              size="md"
               onClick={onSyncNow}
-              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer shrink-0"
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
-            </button>
+              {t.common.syncNow}
+            </Button>
           </div>
 
           <dl className="divide-y divide-[var(--kcn-border)] text-sm">

@@ -42,6 +42,7 @@ import {
 } from '../utils/designAssets';
 import { DesignSectionEditor, type DesignSectionEditorHandle } from './DesignSectionEditor';
 import { OfficialDocPaper } from './OfficialDocPaper';
+import { Button, PageHeader } from './ui';
 
 interface DesignStudioViewProps {
   t: TranslationDict;
@@ -643,13 +644,10 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Minimalist Studio Header + Unified Icon Navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4">
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)]">
-          {t.design.title}
-        </h1>
-
-        <div className="flex flex-wrap items-center justify-end gap-2">
+      <PageHeader
+        title={t.design.title}
+        actions={
+          <>
           <label className="flex items-center gap-2 text-xs text-[var(--kcn-text-muted)]">
             <span>{t.design.groupScopeLabel}</span>
             <select
@@ -672,7 +670,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
           <div
             role="tablist"
             aria-label={t.design.title}
-            className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5"
+            className="flex flex-wrap items-center gap-1"
           >
             {(
               [
@@ -683,54 +681,51 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                 { id: 'background', label: t.design.tabBackground, icon: Layers },
               ] as const
             ).map(({ id, label, icon: Icon }) => (
-              <button
+              <Button
                 key={id}
                 role="tab"
                 type="button"
                 aria-selected={activeTab === id}
                 title={label}
                 aria-label={label}
+                variant="ghost"
+                size="md"
+                className="aria-selected:bg-[var(--kcn-accent-soft)] aria-selected:text-[var(--kcn-accent)]"
                 onClick={() => {
                   clearMessages();
                   setActiveTab(id);
                 }}
-                className={`inline-flex items-center justify-center w-9 h-9 rounded-md transition-colors cursor-pointer ${
-                  activeTab === id
-                    ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]'
-                    : 'text-[var(--kcn-text-muted)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-text)]'
-                }`}
               >
-                <Icon className="w-4 h-4" />
-              </button>
+                <Icon className="w-4 h-4" aria-hidden="true" />
+                {label}
+              </Button>
             ))}
           </div>
 
-          <div className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5">
-            <button
-              type="button"
-              disabled={busy}
-              title={t.design.saveDefaultDesignBtn}
-              aria-label={t.design.saveDefaultDesignBtn}
-              onClick={handleSaveDefaultDesignClick}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] disabled:opacity-45 transition-colors cursor-pointer shrink-0"
-            >
-              <Save className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="inline-flex items-center rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent)] p-0.5">
-            <button
-              type="button"
-              title={t.design.useInComposerBtn}
-              aria-label={t.design.useInComposerBtn}
-              onClick={() => onComposeWithDesign(livePreviewDesign, groupCode)}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors cursor-pointer shrink-0"
-            >
-              <PenLine className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            disabled={busy}
+            title={t.design.saveDefaultDesignBtn}
+            aria-label={t.design.saveDefaultDesignBtn}
+            onClick={handleSaveDefaultDesignClick}
+          >
+            <Save className="w-4 h-4" aria-hidden="true" />
+            {t.design.saveDefaultDesignBtn}
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
+            onClick={() => onComposeWithDesign(livePreviewDesign, groupCode)}
+          >
+            <PenLine className="w-4 h-4" aria-hidden="true" />
+            {t.design.useInComposerBtn}
+          </Button>
+          </>
+        }
+      />
 
       {groupCode && (
         <p className="text-xs text-[var(--kcn-text-muted)]">

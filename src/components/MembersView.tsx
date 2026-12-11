@@ -9,12 +9,23 @@ import {
   Search,
   ShieldAlert,
   Download,
+  Pencil,
   UserPlus,
   X,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
-import type { AuthUser, GroupMembership, GroupSettings, Jurisdiction, Member, MemberGroup, MemberRole } from '../types';
+import type {
+  AuthUser,
+  GroupMembership,
+  GroupSettings,
+  Jurisdiction,
+  Member,
+  MemberGroup,
+  MemberRole,
+  MemberUpdatePayload,
+} from '../types';
 import { filterMembers } from '../utils/memberSearch';
+import { apiClient } from '../lib/apiClient';
 import {
   evaluateMemberPrivacyCompliance,
   maskEmail,
@@ -22,6 +33,8 @@ import {
   maskPhone,
 } from '../utils/privacy';
 import { MemberGroupsModal } from './MemberGroupsModal';
+import { MemberEditModal } from './MemberEditModal';
+import { Button, PageHeader } from './ui';
 
 interface MembersViewProps {
   t: TranslationDict;
@@ -46,6 +59,7 @@ interface MembersViewProps {
     consentUuPdp: boolean;
     consentCrossBorder: boolean;
   }) => Promise<{ loginId: string; temporaryPassword: string } | null>;
+  onUpdateMember: (memberId: string, payload: MemberUpdatePayload) => Promise<void>;
   onResetPassword: (memberId: string) => Promise<{ loginId: string; temporaryPassword: string } | null>;
   onAnonymizeMember: (memberId: string) => Promise<void>;
   onExportMemberJson: (member: Member) => void;
@@ -63,6 +77,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   maskPii,
   onToggleMaskPii,
   onCreateMember,
+  onUpdateMember,
   onResetPassword,
   onAnonymizeMember,
   onExportMemberJson,
@@ -74,6 +89,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const [branchFilter, setBranchFilter] = useState('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showGroupsModal, setShowGroupsModal] = useState(false);
+  const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [manageableMemberIds, setManageableMemberIds] = useState<Set<string>>(new Set());
+  const [groupMemberLookupFailed, setGroupMemberLookupFailed] = useState(false);
   const [issuedCreds, setIssuedCreds] = useState<{ loginId: string; temporaryPassword: string } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [confirmEraseId, setConfirmEraseId] = useState<string | null>(null);
@@ -95,9 +113,44 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
   const isAdmin = currentUser.role === 'admin';
   const canManageMembers = isAdmin;
-  const managedGroups = isAdmin ? groups : groups.filter((group) =>
-    groupMemberships.some((membership) => membership.groupCode === group.code && membership.groupRole === 'group_admin'));
+  const managedGroups = useMemo(
+    () =>
+      isAdmin
+        ? groups
+        : groups.filter((group) =>
+            groupMemberships.some(
+              (membership) => membership.groupCode === group.code && membership.groupRole === 'group_admin'
+            )
+          ),
+    [groups, groupMemberships, isAdmin]
+  );
   const canManageGroups = isAdmin || managedGroups.length > 0;
+
+  useEffect(() => {
+    if (isAdmin || managedGroups.length === 0) {
+      setManageableMemberIds(new Set());
+      setGroupMemberLookupFailed(false);
+      return;
+    }
+
+    let active = true;
+    setGroupMemberLookupFailed(false);
+    Promise.all(managedGroups.map((group) => apiClient.listGroupMemberships(group.code)))
+      .then((results) => {
+        if (active) {
+          setManageableMemberIds(new Set(results.flatMap((result) => result.members.map((item) => item.memberId))));
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setManageableMemberIds(new Set());
+          setGroupMemberLookupFailed(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, managedGroups]);
 
   // Keep selected group synchronized if groups are added, renamed, or deleted
   useEffect(() => {
@@ -139,6 +192,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
   );
 
   const isFiltering = query.trim().length > 0 || branchFilter !== 'all';
+  const canEditMember = (member: Member) =>
+    member.status !== 'anonymized' &&
+    (isAdmin || (member.role !== 'admin' && manageableMemberIds.has(member.id)));
 
   const handleCopy = async (text: string, field: string) => {
     try {
@@ -214,54 +270,46 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
   return (
     <div className="space-y-5 sm:space-y-7">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4">
-        <div className="min-w-0">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)] truncate">
-            {t.members.title}
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5">
-            <button
+      <PageHeader
+        title={t.members.title}
+        actions={
+          <>
+            <Button
               type="button"
+              variant="secondary"
+              size="md"
               aria-label={maskPii ? t.members.unmaskPii : t.members.maskPii}
               title={maskPii ? t.members.unmaskPii : t.members.maskPii}
               onClick={onToggleMaskPii}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
             >
               {maskPii ? <Eye className="w-4 h-4" aria-hidden="true" /> : <EyeOff className="w-4 h-4" aria-hidden="true" />}
-            </button>
-
+              {maskPii ? t.members.unmaskPii : t.members.maskPii}
+            </Button>
             {canManageGroups && (
-              <button
+              <Button
                 type="button"
-                aria-label={t.members.manageGroups}
-                title={t.members.manageGroups}
+                variant="secondary"
+                size="md"
                 onClick={() => setShowGroupsModal(true)}
-                className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
               >
                 <FolderCog className="w-4 h-4" aria-hidden="true" />
-              </button>
+                {t.members.manageGroups}
+              </Button>
             )}
-          </div>
-
-          {canManageMembers && (
-            <div className="inline-flex items-center rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent)] p-0.5">
-              <button
+            {canManageMembers && (
+              <Button
                 type="button"
-                aria-label={t.members.addMember}
-                title={t.members.addMember}
+                variant="primary"
+                size="md"
                 onClick={() => setShowCreateModal(true)}
-                className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
+                {t.members.addMember}
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {/* One-time Issued Credentials Notice */}
       {issuedCreds && (
@@ -403,6 +451,11 @@ export const MembersView: React.FC<MembersViewProps> = ({
             </button>
           </div>
         )}
+        {groupMemberLookupFailed && (
+          <p role="alert" className="text-sm text-[var(--kcn-danger)]">
+            {t.members.groupMemberLookupError}
+          </p>
+        )}
       </div>
 
       {/* Mobile Member Roster Cards (< md) */}
@@ -470,6 +523,12 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 border-t border-[var(--kcn-border)] pt-3">
+                  {canEditMember(m) && (
+                    <Button type="button" variant="secondary" size="sm" onClick={() => setEditingMember(m)}>
+                      <Pencil className="h-4 w-4" aria-hidden="true" />
+                      {t.members.editMember}
+                    </Button>
+                  )}
                   <button
                     type="button"
                     aria-label={`${t.members.exportData} ${m.loginId}`}
@@ -613,6 +672,18 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     </td>
                     <td className="py-4 px-5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {canEditMember(m) && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            aria-label={`${t.members.editMember} ${m.loginId}`}
+                            title={t.members.editMember}
+                            onClick={() => setEditingMember(m)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
                         <button
                           type="button"
                           aria-label={`${t.members.exportData} ${m.loginId}`}
@@ -882,6 +953,17 @@ export const MembersView: React.FC<MembersViewProps> = ({
           onDeleteGroup={onDeleteGroup}
           onMembershipChange={onMembershipChange}
           onClose={() => setShowGroupsModal(false)}
+        />
+      )}
+      {editingMember && (
+        <MemberEditModal
+          key={editingMember.id}
+          t={t}
+          member={editingMember}
+          groups={groups}
+          isAdmin={isAdmin}
+          onClose={() => setEditingMember(null)}
+          onSave={onUpdateMember}
         />
       )}
     </div>

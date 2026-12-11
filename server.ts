@@ -26,6 +26,7 @@ import type {
   DocumentDesign,
   DocumentTemplate,
   DocumentReviewItem,
+  GroupMembership,
   Member,
   MemberGroup,
   MemberRole,
@@ -108,6 +109,7 @@ interface ServerStore {
   memberSessionVersions: Record<string, number>;
   memberMustChangePassword: Record<string, boolean>;
   groups: MemberGroup[];
+  groupMemberships: GroupMembership[];
   members: Member[];
   documents: OfficialDocument[];
   templates: DocumentTemplate[];
@@ -262,6 +264,17 @@ function loadStore(): ServerStore {
           migrated = true;
           parsed.groups = structuredClone(DEFAULT_MEMBER_GROUPS);
         }
+        if (!Array.isArray(parsed.groupMemberships)) {
+          migrated = true;
+          parsed.groupMemberships = parsed.members
+            .filter((member) => parsed.groups.some((group) => group.code === member.branchCode))
+            .map((member) => ({
+              groupCode: member.branchCode,
+              memberId: member.id,
+              groupRole: 'viewer' as const,
+              createdAt: member.createdAt,
+            }));
+        }
         if (!parsed.passwordResetTokens || typeof parsed.passwordResetTokens !== 'object') {
           migrated = true;
           parsed.passwordResetTokens = {};
@@ -313,6 +326,14 @@ function loadStore(): ServerStore {
     memberSessionVersions: {},
     memberMustChangePassword: {},
     groups: structuredClone(DEFAULT_MEMBER_GROUPS),
+    groupMemberships: SEED_MEMBERS
+      .filter((member) => DEFAULT_MEMBER_GROUPS.some((group) => group.code === member.branchCode))
+      .map((member) => ({
+        groupCode: member.branchCode,
+        memberId: member.id,
+        groupRole: 'viewer',
+        createdAt: member.createdAt,
+      })),
     members: structuredClone(SEED_MEMBERS),
     documents: structuredClone(SEED_DOCUMENTS),
     templates: structuredClone(SEED_TEMPLATES),
@@ -1014,10 +1035,20 @@ async function startServer(): Promise<void> {
     const user = req.authUser!;
     const isAdmin = user.role === 'admin';
     const isMemberManager = canManageMembers(user);
+    const managedGroupCodes = new Set(
+      store.groupMemberships
+        .filter((membership) => membership.memberId === user.id && membership.groupRole === 'group_admin')
+        .map((membership) => membership.groupCode)
+    );
+    const managedMemberIds = new Set(
+      store.groupMemberships
+        .filter((membership) => managedGroupCodes.has(membership.groupCode))
+        .map((membership) => membership.memberId)
+    );
     const scopedMembers = isMemberManager
       ? store.members
       : store.members.map((m) =>
-          m.id === user.id || m.status === 'anonymized'
+          m.id === user.id || managedMemberIds.has(m.id) || m.status === 'anonymized'
             ? m
             : {
                 ...m,
@@ -1033,6 +1064,7 @@ async function startServer(): Promise<void> {
       : store.auditLogs.filter((entry) => entry.actorLoginId === user.loginId);
     res.json({
       groups: store.groups,
+      groupMemberships: store.groupMemberships.filter((membership) => membership.memberId === user.id),
       members: scopedMembers,
       documents: scopedDocuments,
       templates: store.templates,
@@ -1112,6 +1144,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const [removed] = store.groups.splice(idx, 1);
+    store.groupMemberships = store.groupMemberships.filter((membership) => membership.groupCode !== code);
     addAudit(store, {
       actorLoginId: req.authUser!.loginId,
       action: 'group_deleted',
@@ -1121,6 +1154,107 @@ async function startServer(): Promise<void> {
     });
     saveStore(store);
     res.json({ groups: store.groups });
+  });
+
+  app.get('/api/groups/:code/members', requireAuth(store), (req: AuthedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const isGroupAdmin = store.groupMemberships.some(
+      (membership) =>
+        membership.groupCode === code &&
+        membership.memberId === req.authUser!.id &&
+        membership.groupRole === 'group_admin'
+    );
+    if (req.authUser!.role !== 'admin' && !isGroupAdmin) {
+      res.status(403).json({ error: 'Group administrator privileges required.' });
+      return;
+    }
+    if (!store.groups.some((group) => group.code === code)) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    res.json({
+      members: store.groupMemberships
+        .filter((membership) => membership.groupCode === code)
+        .map(({ memberId, groupRole, createdAt }) => ({ memberId, groupRole, createdAt })),
+    });
+  });
+
+  app.put('/api/groups/:code/members/:memberId', requireAuth(store), (req: AuthedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const memberId = String(req.params.memberId || '').trim();
+    const isAdmin = req.authUser!.role === 'admin';
+    const isGroupAdmin = store.groupMemberships.some(
+      (membership) =>
+        membership.groupCode === code &&
+        membership.memberId === req.authUser!.id &&
+        membership.groupRole === 'group_admin'
+    );
+    if (!isAdmin && !isGroupAdmin) {
+      res.status(403).json({ error: 'Group administrator privileges required.' });
+      return;
+    }
+    const member = store.members.find((candidate) => candidate.id === memberId && candidate.status === 'active');
+    if (!store.groups.some((group) => group.code === code) || !member) {
+      res.status(404).json({ error: 'Group or active member not found.' });
+      return;
+    }
+    const existing = store.groupMemberships.find(
+      (membership) => membership.groupCode === code && membership.memberId === memberId
+    );
+    if (!isAdmin && (member.role === 'admin' || existing?.groupRole === 'group_admin')) {
+      res.status(403).json({ error: 'Only a super administrator can manage this membership.' });
+      return;
+    }
+    const requestedRole: unknown = req.body?.groupRole;
+    if (requestedRole !== 'group_admin' && requestedRole !== 'approver' && requestedRole !== 'author' && requestedRole !== 'viewer') {
+      res.status(400).json({ error: 'Invalid group role.' });
+      return;
+    }
+    const role = requestedRole;
+    if (!isAdmin && role === 'group_admin') {
+      res.status(403).json({ error: 'Only a super administrator can assign group administrators.' });
+      return;
+    }
+    if (existing) {
+      existing.groupRole = role;
+    } else {
+      store.groupMemberships.push({ groupCode: code, memberId, groupRole: role, createdAt: new Date().toISOString() });
+    }
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/groups/:code/members/:memberId', requireAuth(store), (req: AuthedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const memberId = String(req.params.memberId || '').trim();
+    const isAdmin = req.authUser!.role === 'admin';
+    const isGroupAdmin = store.groupMemberships.some(
+      (membership) =>
+        membership.groupCode === code &&
+        membership.memberId === req.authUser!.id &&
+        membership.groupRole === 'group_admin'
+    );
+    if (!isAdmin && !isGroupAdmin) {
+      res.status(403).json({ error: 'Group administrator privileges required.' });
+      return;
+    }
+    const member = store.members.find((candidate) => candidate.id === memberId && candidate.status === 'active');
+    if (!store.groups.some((group) => group.code === code) || !member) {
+      res.status(404).json({ error: 'Group or active member not found.' });
+      return;
+    }
+    const existing = store.groupMemberships.find(
+      (membership) => membership.groupCode === code && membership.memberId === memberId
+    );
+    if (!isAdmin && (member.role === 'admin' || existing?.groupRole === 'group_admin')) {
+      res.status(403).json({ error: 'Only a super administrator can manage this membership.' });
+      return;
+    }
+    store.groupMemberships = store.groupMemberships.filter(
+      (membership) => membership.groupCode !== code || membership.memberId !== memberId
+    );
+    saveStore(store);
+    res.json({ ok: true });
   });
 
   // Members: create & issue login ID + one-time strong password (Admin & Author; only Admin can create Admin accounts)
@@ -1181,6 +1315,12 @@ async function startServer(): Promise<void> {
     };
 
     store.members.unshift(member);
+    store.groupMemberships.push({
+      groupCode: branchCode,
+      memberId: member.id,
+      groupRole: requestedRole === 'approver' ? 'approver' : requestedRole === 'author' ? 'author' : 'viewer',
+      createdAt: now,
+    });
     store.memberCredentials[loginId] = hashPassword(tempPassword);
     store.memberMustChangePassword[member.id] = true;
     addAudit(store, {
@@ -1196,6 +1336,110 @@ async function startServer(): Promise<void> {
       member,
       issuedCredentials: { loginId, temporaryPassword: tempPassword },
     });
+  });
+
+  app.patch('/api/members/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const member = store.members.find((candidate) => candidate.id === req.params.id);
+    if (!member || member.status === 'anonymized') {
+      res.status(404).json({ error: 'Active member not found.' });
+      return;
+    }
+    const isAdmin = req.authUser!.role === 'admin';
+    const allowedFields = new Set([
+      'fullName',
+      'email',
+      'phone',
+      'organization',
+      'title',
+      ...(isAdmin ? ['branchCode', 'role'] : []),
+    ]);
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body as Record<string, unknown>
+      : {};
+    const keys = Object.keys(body);
+    if (keys.length === 0 || keys.some((key) => !allowedFields.has(key))) {
+      res.status(!isAdmin && keys.some((key) => !['fullName', 'email', 'phone', 'organization', 'title'].includes(key)) ? 403 : 400)
+        .json({ error: 'Invalid member update fields.' });
+      return;
+    }
+    const stringFields = isAdmin ? ['fullName', 'email', 'phone', 'organization', 'title', 'branchCode'] : ['fullName', 'email', 'phone', 'organization', 'title'];
+    if (keys.some((key) => stringFields.includes(key) && typeof body[key] !== 'string')) {
+      res.status(400).json({ error: 'Member profile fields must be strings.' });
+      return;
+    }
+
+    const isGroupAdmin = store.groupMemberships.some(
+      (editorMembership) =>
+        editorMembership.memberId === req.authUser!.id &&
+        editorMembership.groupRole === 'group_admin' &&
+        store.groupMemberships.some(
+          (targetMembership) =>
+            targetMembership.groupCode === editorMembership.groupCode && targetMembership.memberId === member.id
+        )
+    );
+    if (!isAdmin && (!isGroupAdmin || member.role === 'admin')) {
+      res.status(403).json({ error: 'You may only edit profile details for members of your groups.' });
+      return;
+    }
+
+    const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : member.fullName;
+    const email = typeof body.email === 'string' ? body.email.trim() : member.email;
+    const organization = typeof body.organization === 'string' ? body.organization.trim() : member.organization;
+    if (!fullName || !email || !email.includes('@') || !organization) {
+      res.status(400).json({ error: 'Full name, valid email, and organization are required.' });
+      return;
+    }
+    const role = body.role === undefined ? member.role : body.role;
+    if (role !== 'admin' && role !== 'approver' && role !== 'author' && role !== 'member') {
+      res.status(400).json({ error: 'Invalid portal role.' });
+      return;
+    }
+    const branchCode = typeof body.branchCode === 'string' ? body.branchCode.trim().toUpperCase() : member.branchCode;
+    let branchName = member.branchName;
+    if (branchCode !== member.branchCode) {
+      const group = store.groups.find((candidate) => candidate.code === branchCode);
+      if (!group) {
+        res.status(400).json({ error: 'Member group not found.' });
+        return;
+      }
+      branchName = group.name;
+    }
+    const updatedAt = new Date().toISOString();
+    const updated: Member = {
+      ...member,
+      fullName,
+      email,
+      phone: typeof body.phone === 'string' ? body.phone.trim() : member.phone,
+      organization,
+      title: typeof body.title === 'string' ? body.title.trim() : member.title,
+      branchCode,
+      branchName,
+      role,
+      updatedAt,
+    };
+    store.members[store.members.indexOf(member)] = updated;
+    if (branchCode !== member.branchCode) {
+      store.groupMemberships = store.groupMemberships.filter(
+        (membership) => membership.memberId !== member.id || membership.groupCode !== member.branchCode
+      );
+      if (!store.groupMemberships.some((membership) => membership.memberId === member.id && membership.groupCode === branchCode)) {
+        store.groupMemberships.push({
+          groupCode: branchCode,
+          memberId: member.id,
+          groupRole: 'viewer',
+          createdAt: updatedAt,
+        });
+      }
+    }
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'member_updated',
+      targetId: member.id,
+      detail: `Updated member fields: ${keys.join(', ')}`,
+      jurisdiction: member.jurisdiction,
+    });
+    saveStore(store);
+    res.json({ member: updated });
   });
 
   // Reset member password (Admin & Author; non-admin cannot reset admin accounts)

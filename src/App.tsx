@@ -1,5 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
+  CalendarDays,
   FileText,
   LayoutDashboard,
   Menu,
@@ -28,6 +30,9 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
 const ComposerView = lazyWithRetry(() =>
   import('./components/ComposerView').then((m) => ({ default: m.ComposerView }))
 );
+const AnnouncementsPanel = lazyWithRetry(() =>
+  import('./components/AnnouncementsPanel').then((m) => ({ default: m.AnnouncementsPanel }))
+);
 const DesignStudioView = lazyWithRetry(() =>
   import('./components/DesignStudioView').then((m) => ({ default: m.DesignStudioView }))
 );
@@ -42,6 +47,9 @@ const OverviewView = lazyWithRetry(() =>
 );
 const SettingsView = lazyWithRetry(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const ScheduleView = lazyWithRetry(() =>
+  import('./components/ScheduleView').then((m) => ({ default: m.ScheduleView }))
 );
 const ShareDocViewer = lazyWithRetry(() =>
   import('./components/ShareDocViewer').then((m) => ({ default: m.ShareDocViewer }))
@@ -71,6 +79,7 @@ import type {
   Member,
   MemberGroup,
   MemberRole,
+  MemberUpdatePayload,
   OfficialDocument,
   PrivacyAuditEntry,
   ThemeId,
@@ -434,6 +443,14 @@ export default function App() {
     return res.issuedCredentials;
   };
 
+  const handleUpdateMember = async (memberId: string, payload: MemberUpdatePayload) => {
+    const res = await apiClient.updateMember(memberId, payload);
+    const updated = members.map((member) => (member.id === memberId ? res.member : member));
+    setMembers(updated);
+    await localDb.saveMembers(updated);
+    syncFromServer();
+  };
+
   const handleAnonymizeMember = async (memberId: string) => {
     const res = await apiClient.anonymizeMember(memberId);
     const updated = members.map((m) => (m.id === memberId ? res.member : m));
@@ -719,6 +736,8 @@ export default function App() {
 
   const navItems: WorkspaceNavItem[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+    { id: 'schedule', label: t.nav.schedule, icon: <CalendarDays className="w-[18px] h-[18px]" /> },
+    { id: 'announcements', label: t.announcements.title, icon: <Bell className="w-[18px] h-[18px]" /> },
     { id: 'members', label: t.nav.members, icon: <Users className="w-[18px] h-[18px]" /> },
     { id: 'documents', label: t.nav.documents, icon: <FileText className="w-[18px] h-[18px]" /> },
     ...(canCompose
@@ -811,11 +830,6 @@ export default function App() {
                 auditLogs={auditLogs}
                 notifications={notifications}
                 onMarkNotificationRead={handleMarkNotificationRead}
-                onSaveAnnouncement={handleSaveAnnouncement}
-                onDeleteAnnouncement={handleDeleteAnnouncement}
-                onMarkAnnouncementRead={handleMarkAnnouncementRead}
-                announcements={announcements}
-                groups={groups}
                 onOpenDocument={(docId) => {
                   setSelectedDocId(docId);
                   setActiveTab('documents');
@@ -841,6 +855,30 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'announcements' && (
+              <AnnouncementsPanel
+                t={t}
+                currentUser={user}
+                groupMemberships={groupMemberships}
+                groups={groups}
+                announcements={announcements}
+                onSave={handleSaveAnnouncement}
+                onDelete={handleDeleteAnnouncement}
+                onMarkRead={handleMarkAnnouncementRead}
+              />
+            )}
+
+            {activeTab === 'schedule' && (
+              <ScheduleView
+                t={t}
+                locale={locale}
+                currentUser={user}
+                groups={groups}
+                groupMemberships={groupMemberships}
+                documents={documents}
+              />
+            )}
+
             {activeTab === 'members' && (
               <MembersView
                 t={t}
@@ -851,6 +889,7 @@ export default function App() {
                 maskPii={maskPii}
                 onToggleMaskPii={handleToggleMaskPii}
                 onCreateMember={handleCreateMember}
+                onUpdateMember={handleUpdateMember}
                 onResetPassword={handleResetPassword}
                 onAnonymizeMember={handleAnonymizeMember}
                 onExportMemberJson={handleExportMemberJson}

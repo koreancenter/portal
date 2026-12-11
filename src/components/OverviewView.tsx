@@ -10,13 +10,10 @@ import {
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import type {
-  Announcement,
-  AnnouncementInput,
   AuthUser,
   DocumentTemplate,
   GroupMembership,
   Member,
-  MemberGroup,
   MemberRole,
   OfficialDocument,
   PrivacyAuditEntry,
@@ -24,8 +21,8 @@ import type {
 } from '../types';
 import { getDocumentStatusLabel } from '../utils/docLabels';
 import { canMutateDocument } from '../utils/groupPermissions';
-import { AnnouncementsPanel } from './AnnouncementsPanel';
 import type { WorkspaceTab } from './WorkspaceSidebar';
+import { Button, PageHeader } from './ui';
 
 interface OverviewViewProps {
   t: TranslationDict;
@@ -36,13 +33,8 @@ interface OverviewViewProps {
   templates: DocumentTemplate[];
   auditLogs: PrivacyAuditEntry[];
   notifications: UserNotification[];
-  announcements: Announcement[];
-  groups: MemberGroup[];
   onOpenDocument: (docId: string) => void;
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
-  onSaveAnnouncement: (input: AnnouncementInput & { id?: string }) => Promise<Announcement>;
-  onDeleteAnnouncement: (announcementId: string) => Promise<void>;
-  onMarkAnnouncementRead: (announcementId: string) => Promise<void>;
   onEditDocument: (doc: OfficialDocument) => void;
   onUseTemplate: (tpl: DocumentTemplate) => void;
   onOpenChangePassword: () => void;
@@ -74,13 +66,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   templates,
   auditLogs,
   notifications,
-  announcements,
-  groups,
   onOpenDocument,
   onMarkNotificationRead,
-  onSaveAnnouncement,
-  onDeleteAnnouncement,
-  onMarkAnnouncementRead,
   onEditDocument,
   onUseTemplate,
   onOpenChangePassword,
@@ -295,107 +282,92 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   return (
     <div className="space-y-6 sm:space-y-8">
-      {/* Role-Specific Header & Contextual Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border)] pb-4 sm:pb-6">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)]">
-            {headerTitle}
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
+      <PageHeader
+        title={headerTitle}
+        actions={
+          <>
           {role === 'admin' && (
             <>
-              <button
+              <Button
                 type="button"
-                aria-label={t.overview.openMembers}
-                title={t.overview.openMembers}
+                variant="secondary"
+                size="md"
                 onClick={() => onNavigate('members')}
-                className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
               >
                 <Users className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <button
+                {t.overview.openMembers}
+              </Button>
+              <Button
                 type="button"
-                aria-label={t.overview.openComposer}
-                title={t.overview.openComposer}
+                variant="primary"
+                size="md"
                 onClick={() => onNavigate('composer')}
-                className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
               >
                 <PenTool className="w-4 h-4" aria-hidden="true" />
-              </button>
+                {t.overview.openComposer}
+              </Button>
             </>
           )}
 
           {role === 'approver' && (
             <>
-              <button
+              <Button
                 type="button"
-                aria-label={t.overview.openDocuments}
-                title={t.overview.openDocuments}
+                variant="secondary"
+                size="md"
                 onClick={() => onNavigate('documents')}
-                className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
               >
                 <FileText className="w-4 h-4" aria-hidden="true" />
-              </button>
+                {t.overview.openDocuments}
+              </Button>
             </>
           )}
 
           {role === 'author' && (
             <>
-              <button
+              <Button
                 type="button"
-                aria-label={t.overview.openMembers}
-                title={t.overview.openMembers}
+                variant="secondary"
+                size="md"
                 onClick={() => onNavigate('members')}
-                className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
               >
                 <Users className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <button
+                {t.overview.openMembers}
+              </Button>
+              <Button
                 type="button"
-                aria-label={t.overview.openDesignStudio}
-                title={t.overview.openDesignStudio}
+                variant="secondary"
+                size="md"
                 onClick={() => onNavigate('design')}
-                className="inline-flex items-center justify-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-text)] hover:border-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] transition-colors shrink-0 cursor-pointer"
               >
                 <Palette className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <button
+                {t.overview.openDesignStudio}
+              </Button>
+              <Button
                 type="button"
-                aria-label={t.overview.openComposer}
-                title={t.overview.openComposer}
+                variant="primary"
+                size="md"
                 onClick={() => onNavigate('composer')}
-                className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
               >
                 <PenTool className="w-4 h-4" aria-hidden="true" />
-              </button>
+                {t.overview.openComposer}
+              </Button>
             </>
           )}
 
           {role === 'member' && (
-            <button
+            <Button
               type="button"
-              aria-label={t.overview.openDocuments}
-              title={t.overview.openDocuments}
+              variant="primary"
+              size="md"
               onClick={() => onNavigate('documents')}
-              className="inline-flex items-center justify-center rounded-lg bg-[var(--kcn-accent)] w-10 h-10 sm:w-9 sm:h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] transition-colors shrink-0 cursor-pointer"
             >
               <FileText className="w-4 h-4" aria-hidden="true" />
-            </button>
+              {t.overview.openDocuments}
+            </Button>
           )}
-        </div>
-      </div>
-
-      <AnnouncementsPanel
-        t={t}
-        currentUser={currentUser}
-        groupMemberships={groupMemberships}
-        groups={groups}
-        announcements={announcements}
-        onSave={onSaveAnnouncement}
-        onDelete={onDeleteAnnouncement}
-        onMarkRead={onMarkAnnouncementRead}
+          </>
+        }
       />
 
       <section aria-label={t.overview.notificationTitle} className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-4 sm:p-5">

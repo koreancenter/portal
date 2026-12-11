@@ -59,6 +59,7 @@ import { ComposerSaveTemplateModal } from './ComposerSaveTemplateModal';
 import { OfficialDocPaper } from './OfficialDocPaper';
 import { RecipientDirectoryModal } from './RecipientDirectoryModal';
 import type { TiptapWordProcessorHandle } from './TiptapWordProcessor';
+import { Button, PageHeader } from './ui';
 import { ZoomablePaperStage } from './ZoomablePaperStage';
 
 const PRESET_DOCUMENT_TAGS = [
@@ -686,69 +687,53 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Header & Top Action Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 border-b border-[var(--kcn-border-strong)] pb-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--kcn-text)]">{t.composer.title}</h1>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <div
-            role="group"
-            aria-label={`${t.common.newDocument}, ${t.composer.saveTemplateBtn}`}
-            className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5"
-          >
-            <button
-              type="button"
-              aria-label={t.common.newDocument}
-              title={t.common.newDocument}
-              onClick={onCreateNewDocument}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
-            >
+      <PageHeader
+        title={t.composer.title}
+        actions={
+          <>
+            <Button type="button" variant="primary" size="md" onClick={onCreateNewDocument}>
               <Plus className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <button
+              {t.common.newDocument}
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="md"
               aria-label={t.composer.saveTemplateBtn}
               title={t.composer.saveTemplateBtn}
               onClick={() => setShowTemplateDialog(true)}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors shrink-0 cursor-pointer"
             >
               <BookmarkPlus className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div
-            role="group"
-            aria-label={`${t.composer.saveDraftBtn}, ${t.composer.tabPreview}, ${t.common.print}`}
-            className="inline-flex items-center rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-0.5"
-          >
-            <button
+              {t.composer.saveTemplateBtn}
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="md"
               disabled={busy}
               aria-label={t.composer.saveDraftBtn}
               title={t.composer.saveDraftBtn}
               onClick={() => handleSave(false)}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
             >
               <Save className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <button
+              {t.composer.saveDraftBtn}
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="md"
               aria-label={t.composer.tabPreview}
               title={t.composer.tabPreview}
               aria-pressed={mode === 'preview'}
+              className="aria-pressed:bg-[var(--kcn-accent-soft)] aria-pressed:text-[var(--kcn-accent)]"
               onClick={() => setMode((current) => current === 'preview' ? 'write' : 'preview')}
-              className={`inline-flex items-center justify-center rounded-md w-9 h-9 transition-colors shrink-0 cursor-pointer ${
-                mode === 'preview'
-                  ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]'
-                  : 'text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)]'
-              }`}
             >
               <FileText className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="ghost"
+              size="md"
               aria-label={t.common.print}
               title={t.common.print}
               onClick={() => {
@@ -759,30 +744,22 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 printAfterPreviewRef.current = true;
                 setMode('preview');
               }}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-accent)] transition-colors cursor-pointer shrink-0"
             >
               <Printer className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div
-            role="group"
-            aria-label={t.composer.submitApprovalBtn}
-            className="inline-flex items-center rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent)] p-0.5"
-          >
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="md"
               disabled={busy}
-              aria-label={t.composer.submitApprovalBtn}
-              title={t.composer.submitApprovalBtn}
               onClick={() => handleSave(true)}
-              className="inline-flex items-center justify-center rounded-md w-9 h-9 text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
             >
               <FileCheck2 className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </div>
+              {t.composer.submitApprovalBtn}
+            </Button>
+          </>
+        }
+      />
 
       {/* Document Utility Controls */}
       <div className="grid grid-cols-1 lg:items-center gap-2.5 sm:gap-3">

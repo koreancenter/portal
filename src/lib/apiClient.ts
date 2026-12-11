@@ -13,6 +13,7 @@ import type {
   DocumentReviewItem,
   Member,
   MemberGroup,
+  MemberUpdatePayload,
   GroupSettings,
   GroupMembership,
   GroupRole,
@@ -20,6 +21,9 @@ import type {
   Locale,
   OfficialDocument,
   PrivacyAuditEntry,
+  ScheduleEvent,
+  ScheduleEventInput,
+  ScheduleEventUpdateInput,
   ShareLinkPayload,
   ShareVerificationPayload,
   UserNotification,
@@ -153,6 +157,27 @@ export const apiClient = {
       method: 'DELETE',
     });
   },
+  listScheduleEvents(from: string, to: string) {
+    const query = new URLSearchParams({ from, to });
+    return apiFetch<{ events: ScheduleEvent[] }>(`/api/schedule?${query.toString()}`);
+  },
+  createScheduleEvent(input: ScheduleEventInput) {
+    return apiFetch<{ event: ScheduleEvent }>('/api/schedule', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateScheduleEvent(id: string, input: ScheduleEventUpdateInput) {
+    return apiFetch<{ event: ScheduleEvent }>(`/api/schedule/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteScheduleEvent(id: string) {
+    return apiFetch<{ ok: boolean }>(`/api/schedule/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
   markAnnouncementRead(id: string) {
     return apiFetch<{ announcement: Announcement }>(`/api/announcements/${encodeURIComponent(id)}/read`, {
       method: 'POST',
@@ -222,6 +247,12 @@ export const apiClient = {
       issuedCredentials: { loginId: string; temporaryPassword: string };
     }>('/api/members', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateMember(memberId: string, payload: MemberUpdatePayload) {
+    return apiFetch<{ member: Member }>(`/api/members/${encodeURIComponent(memberId)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
