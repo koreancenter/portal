@@ -439,6 +439,7 @@ html[data-theme="winter"] {
     width: 100% !important;
     height: auto !important;
     margin: 0 !important;
+    overflow: visible !important;
   }
   .kcn-printable-doc {
     position: fixed;

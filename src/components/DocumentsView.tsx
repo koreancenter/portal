@@ -47,6 +47,7 @@ import { DocumentDispatchPanel, type DispatchActionResult } from './DocumentDisp
 import { DocumentReviewPanel } from './DocumentReviewPanel';
 import { DocumentLanguageSwitcher } from './DocumentLanguageSwitcher';
 import { OfficialDocPaper } from './OfficialDocPaper';
+import { ScaledA4Preview } from './ScaledA4Preview';
 import { VersionHistorySidebar } from './VersionHistorySidebar';
 
 interface DocumentsViewProps {
@@ -729,32 +730,34 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                           onSelect={(selected) => setLanguageChoice({ key: previewKey, locale, selected })}
                         />
                       )}
-                      <OfficialDocPaper
-                        paper={t.paper}
-                        contentLanguage={selectedLanguage}
-                        docNumber={previewVersion?.docNumber ?? activeDoc.docNumber}
-                        title={previewContent?.title ?? activeDoc.title}
-                        senderName={previewVersion?.senderName ?? activeDoc.senderName}
-                        senderOrg={previewVersion?.senderOrg ?? activeDoc.senderOrg}
-                        recipientName={previewVersion?.recipientName ?? activeDoc.recipientName}
-                        recipientOrg={previewVersion?.recipientOrg ?? activeDoc.recipientOrg}
-                        ccLine={previewVersion?.ccLine ?? activeDoc.ccLine}
-                        issuedAt={
-                          previewVersion
-                            ? previewVersion.savedAt
-                            : activeDoc.issuedAt || activeDoc.updatedAt
-                        }
-                        securityLevel={previewVersion?.securityLevel ?? activeDoc.securityLevel}
-                        bodyHtml={previewContent?.bodyHtml ?? activeDoc.bodyHtml}
-                        design={previewVersion?.design ?? activeDoc.design}
-                        approvalSteps={activeDoc.approvalSteps}
-                        documentStatus={previewVersion?.status ?? activeDoc.status}
-                        verificationToken={
-                          previewVersion
-                            ? undefined
-                            : extractVerificationToken(activeDoc.dispatches, activeDoc.verificationToken)
-                        }
-                      />
+                      <ScaledA4Preview>
+                        <OfficialDocPaper
+                          paper={t.paper}
+                          contentLanguage={selectedLanguage}
+                          docNumber={previewVersion?.docNumber ?? activeDoc.docNumber}
+                          title={previewContent?.title ?? activeDoc.title}
+                          senderName={previewVersion?.senderName ?? activeDoc.senderName}
+                          senderOrg={previewVersion?.senderOrg ?? activeDoc.senderOrg}
+                          recipientName={previewVersion?.recipientName ?? activeDoc.recipientName}
+                          recipientOrg={previewVersion?.recipientOrg ?? activeDoc.recipientOrg}
+                          ccLine={previewVersion?.ccLine ?? activeDoc.ccLine}
+                          issuedAt={
+                            previewVersion
+                              ? previewVersion.savedAt
+                              : activeDoc.issuedAt || activeDoc.updatedAt
+                          }
+                          securityLevel={previewVersion?.securityLevel ?? activeDoc.securityLevel}
+                          bodyHtml={previewContent?.bodyHtml ?? activeDoc.bodyHtml}
+                          design={previewVersion?.design ?? activeDoc.design}
+                          approvalSteps={activeDoc.approvalSteps}
+                          documentStatus={previewVersion?.status ?? activeDoc.status}
+                          verificationToken={
+                            previewVersion
+                              ? undefined
+                              : extractVerificationToken(activeDoc.dispatches, activeDoc.verificationToken)
+                          }
+                        />
+                      </ScaledA4Preview>
                     </>
                   )}
 

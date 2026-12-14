@@ -72,6 +72,26 @@ export interface DesignSectionEditorHandle {
   insertImage: (asset: DesignAsset, heightPx?: number) => void;
 }
 
+export function isEditorSchemaReady(
+  editor: { isDestroyed?: boolean; schema?: { cached?: unknown } | null } | null | undefined
+): boolean {
+  return Boolean(editor && !editor.isDestroyed && editor.schema && editor.schema.cached != null);
+}
+
+export function safeGetEditorHtml(
+  editor:
+    | { isDestroyed?: boolean; schema?: { cached?: unknown } | null; getHTML: () => string }
+    | null
+    | undefined
+): string | null {
+  if (!isEditorSchemaReady(editor)) return null;
+  try {
+    return editor!.getHTML();
+  } catch {
+    return null;
+  }
+}
+
 interface DesignSectionEditorProps {
   t: TranslationDict;
   value: string;
@@ -108,13 +128,16 @@ export const DesignSectionEditor = forwardRef<DesignSectionEditorHandle, DesignS
         },
       },
       onUpdate: ({ editor: ed }) => {
-        onChange(ed.getHTML());
+        const html = safeGetEditorHtml(ed);
+        if (html !== null) {
+          onChange(html);
+        }
       },
     });
 
     useEffect(() => {
-      if (!editor) return;
-      editor.setOptions({
+      if (!isEditorSchemaReady(editor)) return;
+      editor!.setOptions({
         editorProps: {
           attributes: {
             class: `tiptap-editor-content tiptap-section-editor px-4 py-3 ${getOfficialDocFontClass(fontStyle)}`,
@@ -125,16 +148,17 @@ export const DesignSectionEditor = forwardRef<DesignSectionEditorHandle, DesignS
     }, [editor, fontStyle, ariaLabel]);
 
     useEffect(() => {
-      if (!editor) return;
-      if (value !== editor.getHTML()) {
-        editor.commands.setContent(value || '<p></p>', { emitUpdate: false });
+      const currentHtml = safeGetEditorHtml(editor);
+      if (currentHtml === null) return;
+      if (value !== currentHtml) {
+        editor!.commands.setContent(value || '<p></p>', { emitUpdate: false });
       }
     }, [value, editor]);
 
     const doInsertImage = (asset: DesignAsset, heightPx: number = insertHeightPx) => {
-      if (!editor || !isSafeDesignImageUrl(asset.dataUrl)) return;
+      if (!isEditorSchemaReady(editor) || !isSafeDesignImageUrl(asset.dataUrl)) return;
       const safeHeight = Math.min(140, Math.max(24, heightPx));
-      editor
+      editor!
         .chain()
         .focus()
         .insertContent({
@@ -160,7 +184,7 @@ export const DesignSectionEditor = forwardRef<DesignSectionEditorHandle, DesignS
       [editor, insertHeightPx]
     );
 
-    if (!editor) return null;
+    if (!isEditorSchemaReady(editor)) return null;
 
     const btnClass = (active: boolean) =>
       `inline-flex items-center justify-center w-7 h-7 rounded-md transition-colors cursor-pointer shrink-0 ${

@@ -42,6 +42,7 @@ import {
 } from '../utils/designAssets';
 import { DesignSectionEditor, type DesignSectionEditorHandle } from './DesignSectionEditor';
 import { OfficialDocPaper } from './OfficialDocPaper';
+import { ScaledA4Preview } from './ScaledA4Preview';
 import { Button, PageHeader } from './ui';
 
 interface DesignStudioViewProps {
@@ -588,6 +589,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
           {/* Rich Editor */}
           <DesignSectionEditor
+            key={type}
             ref={editorRef}
             t={t}
             value={draft.html}
@@ -1415,28 +1417,30 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             </div>
           </div>
 
-          <OfficialDocPaper
-            paper={t.paper}
-            docNumber="KCN-HQ-2026-0001"
-            title="2026 하반기 글로벌 네트워크 정례 협의회 개최 협조 요청"
-            senderName="운영사무국"
-            senderOrg={baseDesign.organizationTitle || '한국센터글로벌네트워크'}
-            recipientName="지부장 귀하"
-            recipientOrg="전 세계 KCN 회원 지부"
-            ccLine="각 지부 사무국"
-            securityLevel="internal"
-            bodyHtml="<p>1. 귀 기관(지부)의 무궁한 발전을 기원합니다.</p><p>2. 본부 및 해외 지부 간 협력 강화를 위해 아래와 같이 정례 협의회를 개최하오니 참석 명단을 회신하여 주시기 바랍니다.</p><p>끝.</p>"
-            design={livePreviewDesign}
-            documentStatus="approved"
-            approvalSteps={(baseDesign.approvalBoxLabels ?? []).map((roleLabel, index) => ({
-              order: index + 1,
-              roleLabel,
-              approverId: `preview-${index + 1}`,
-              approverName: ['담당자', '팀장', '본부장', '대표', '—'][index] ?? '—',
-              status: 'approved',
-              actedAt: new Date().toISOString(),
-            }))}
-          />
+          <ScaledA4Preview>
+            <OfficialDocPaper
+              paper={t.paper}
+              docNumber="KCN-HQ-2026-0001"
+              title="2026 하반기 글로벌 네트워크 정례 협의회 개최 협조 요청"
+              senderName="운영사무국"
+              senderOrg={baseDesign.organizationTitle || '한국센터글로벌네트워크'}
+              recipientName="지부장 귀하"
+              recipientOrg="전 세계 KCN 회원 지부"
+              ccLine="각 지부 사무국"
+              securityLevel="internal"
+              bodyHtml="<p>1. 귀 기관(지부)의 무궁한 발전을 기원합니다.</p><p>2. 본부 및 해외 지부 간 협력 강화를 위해 아래와 같이 정례 협의회를 개최하오니 참석 명단을 회신하여 주시기 바랍니다.</p><p>끝.</p>"
+              design={livePreviewDesign}
+              documentStatus="approved"
+              approvalSteps={(baseDesign.approvalBoxLabels ?? []).map((roleLabel, index) => ({
+                order: index + 1,
+                roleLabel,
+                approverId: `preview-${index + 1}`,
+                approverName: ['담당자', '팀장', '본부장', '대표', '—'][index] ?? '—',
+                status: 'approved',
+                actedAt: new Date().toISOString(),
+              }))}
+            />
+          </ScaledA4Preview>
         </div>
       </div>
     </div>

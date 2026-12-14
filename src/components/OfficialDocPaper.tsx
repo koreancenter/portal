@@ -73,7 +73,13 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
   return (
     <article
       className={`kcn-printable-doc ${fullPage ? 'kcn-a4-page' : ''} relative overflow-hidden rounded-md border border-[var(--kcn-paper-border)] bg-[var(--kcn-paper-bg)] text-[var(--kcn-paper-text)] ${fontClass} ${
-        design.density === 'compact' ? 'p-4 sm:p-8 text-[13px]' : 'p-5 sm:p-11 text-[14px]'
+        fullPage
+          ? design.density === 'compact'
+            ? 'p-8 text-[13px]'
+            : 'p-11 text-[14px]'
+          : design.density === 'compact'
+          ? 'p-4 sm:p-8 text-[13px]'
+          : 'p-5 sm:p-11 text-[14px]'
       } ${disableCopy ? 'select-none' : ''}`}
     >
       <DocBackgroundLayers design={design} />
@@ -88,7 +94,9 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
         />
 
         {/* Official Document Metadata Block */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 border-b border-neutral-300 pb-4 text-[13px]">
+        <section
+          className={`grid ${fullPage ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'} gap-x-6 gap-y-2 border-b border-neutral-300 pb-4 text-[13px]`}
+        >
           <div className="flex gap-3">
             <span className={`${labelWidth} shrink-0 font-semibold text-neutral-600`}>{paper.docNumber}</span>
             <span className="font-mono tabular-nums text-neutral-950 break-all">{docNumber}</span>

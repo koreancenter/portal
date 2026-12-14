@@ -23,6 +23,7 @@ import {
   renderOfficialDocToPdfBase64,
 } from '../utils/pdfExport';
 import { OfficialDocPaper } from './OfficialDocPaper';
+import { ScaledA4Preview } from './ScaledA4Preview';
 import { DocumentLanguageSwitcher } from './DocumentLanguageSwitcher';
 
 interface ShareDocViewerProps {
@@ -364,7 +365,9 @@ export const ShareDocViewer: React.FC<ShareDocViewerProps> = ({ token, t, locale
                   selected={selectedLanguage}
                   onSelect={(selected) => setLanguageChoice({ token, locale, selected })}
                 />
-                <OfficialDocPaper {...paperProps} title={content.title} bodyHtml={content.bodyHtml} contentLanguage={selectedLanguage} paper={t.paper} />
+                <ScaledA4Preview>
+                  <OfficialDocPaper {...paperProps} title={content.title} bodyHtml={content.bodyHtml} contentLanguage={selectedLanguage} paper={t.paper} />
+                </ScaledA4Preview>
                 {!payload.hasArchivedPdf && !payload.disableDownload && (
                   <div
                     ref={paperContainerRef}
