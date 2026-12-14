@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./styles/documentLists.css";
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ============================================================================
@@ -215,75 +216,7 @@ html[data-theme="winter"] {
   margin-bottom: 0.65rem;
 }
 
-.tiptap-editor-content ul,
-.doc-render-body ul {
-  list-style-type: disc;
-  padding-left: 1.5rem;
-  margin-bottom: 0.75rem;
-}
-
-.tiptap-editor-content ol,
-.doc-render-body ol {
-  list-style-type: decimal;
-  padding-left: 1.5rem;
-  margin-bottom: 0.75rem;
-}
-
-@counter-style kcn-hangul-dot {
-  system: alphabetic;
-  symbols: 가 나 다 라 마 바 사 아 자 차 카 타 파 하;
-  suffix: ". ";
-}
-
-@counter-style kcn-decimal-paren {
-  system: extends decimal;
-  suffix: ") ";
-}
-
-@counter-style kcn-hangul-paren {
-  system: extends kcn-hangul-dot;
-  suffix: ") ";
-}
-
-@counter-style kcn-parenthesized-decimal {
-  system: extends decimal;
-  prefix: "(";
-  suffix: ") ";
-}
-
-@counter-style kcn-parenthesized-hangul {
-  system: extends kcn-hangul-dot;
-  prefix: "(";
-  suffix: ") ";
-}
-
-@counter-style kcn-circled-hangul {
-  system: fixed;
-  symbols: ㉮ ㉯ ㉰ ㉱ ㉲ ㉳ ㉴ ㉵ ㉶ ㉷ ㉸ ㉹ ㉺ ㉻;
-  suffix: " ";
-}
-
-.kcn-korean-official ol {
-  padding-left: 1.5em;
-}
-
-.kcn-korean-official ol ol {
-  list-style-type: kcn-hangul-dot;
-  padding-left: 1em;
-  margin-bottom: 0;
-}
-
-.kcn-korean-official ol ol ol { list-style-type: kcn-decimal-paren; }
-.kcn-korean-official ol ol ol ol { list-style-type: kcn-hangul-paren; }
-.kcn-korean-official ol ol ol ol ol { list-style-type: kcn-parenthesized-decimal; }
-.kcn-korean-official ol ol ol ol ol ol { list-style-type: kcn-parenthesized-hangul; }
-.kcn-korean-official ol ol ol ol ol ol ol { list-style-type: circled-decimal; }
-.kcn-korean-official ol ol ol ol ol ol ol ol { list-style-type: kcn-circled-hangul; }
-.kcn-korean-official ol ol ol ol ol ol ol ol ol { list-style-type: decimal; }
-
-.kcn-korean-official ol li > p {
-  margin-bottom: 0;
-}
+/* Multi-level list rules live in src/styles/documentLists.css */
 
 .tiptap-editor-content blockquote,
 .doc-render-body blockquote {

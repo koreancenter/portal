@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { isSafeDesignImageUrl } from './designAssets';
+import { normalizeBulletListStyle, normalizeOrderedListStyle } from './documentLists';
 
 const ALLOWED_TAGS = [
   'p',
@@ -33,7 +34,7 @@ const ALLOWED_TAGS = [
   'img',
 ];
 
-const ALLOWED_ATTR = ['style', 'colspan', 'rowspan', 'class', 'src', 'alt', 'width', 'height', 'start'];
+const ALLOWED_ATTR = ['style', 'colspan', 'rowspan', 'class', 'src', 'alt', 'width', 'height', 'start', 'data-list-style'];
 
 const SAFE_TEXT_ALIGN = new Set(['left', 'center', 'right', 'justify']);
 const SAFE_COLOR = /^#[0-9a-f]{3,8}$/i;
@@ -84,6 +85,16 @@ function ensureSafeHooks(): void {
   DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
     if (data.attrName === 'start') {
       if (node.nodeName.toLowerCase() !== 'ol' || !/^-?\d{1,9}$/.test(data.attrValue)) {
+        data.keepAttr = false;
+      }
+      return;
+    }
+    if (data.attrName === 'data-list-style') {
+      const tag = node.nodeName.toLowerCase();
+      const isValid =
+        (tag === 'ol' && normalizeOrderedListStyle(data.attrValue) !== null) ||
+        (tag === 'ul' && normalizeBulletListStyle(data.attrValue) !== null);
+      if (!isValid) {
         data.keepAttr = false;
       }
       return;

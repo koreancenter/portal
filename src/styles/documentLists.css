@@ -1,0 +1,274 @@
+/* ============================================================================
+   Shared Multi-Level List Stylesheet
+   Imported by TiptapWordProcessor, OfficialDocPaper, OfficialDocChrome, and
+   ShareDocViewer so editor, preview, and @media print render 1:1.
+   ============================================================================ */
+
+/* Custom Ordered Counter Styles */
+@counter-style kcn-hangul-dot {
+  system: alphabetic;
+  symbols: 가 나 다 라 마 바 사 아 자 차 카 타 파 하;
+  suffix: ". ";
+}
+
+@counter-style kcn-decimal-paren {
+  system: extends decimal;
+  suffix: ") ";
+}
+
+@counter-style kcn-hangul-paren {
+  system: extends kcn-hangul-dot;
+  suffix: ") ";
+}
+
+@counter-style kcn-parenthesized-decimal {
+  system: extends decimal;
+  prefix: "(";
+  suffix: ") ";
+}
+
+@counter-style kcn-parenthesized-hangul {
+  system: extends kcn-hangul-dot;
+  prefix: "(";
+  suffix: ") ";
+}
+
+@counter-style kcn-circled-hangul {
+  system: fixed;
+  symbols: ㉮ ㉯ ㉰ ㉱ ㉲ ㉳ ㉴ ㉵ ㉶ ㉷ ㉸ ㉹ ㉺ ㉻;
+  suffix: " ";
+}
+
+@counter-style kcn-lower-alpha-paren {
+  system: extends lower-alpha;
+  suffix: ") ";
+}
+
+@counter-style kcn-parenthesized-lower-alpha {
+  system: extends lower-alpha;
+  prefix: "(";
+  suffix: ") ";
+}
+
+/* Custom Bullet Counter Styles (exact glyphs + native ::marker hanging indent) */
+@counter-style kcn-bullet-disc {
+  system: cyclic;
+  symbols: "•";
+  suffix: " ";
+}
+
+@counter-style kcn-bullet-circle {
+  system: cyclic;
+  symbols: "◦";
+  suffix: " ";
+}
+
+@counter-style kcn-bullet-square {
+  system: cyclic;
+  symbols: "▪";
+  suffix: " ";
+}
+
+@counter-style kcn-bullet-dash {
+  system: cyclic;
+  symbols: "–";
+  suffix: " ";
+}
+
+@counter-style kcn-bullet-arrow {
+  system: cyclic;
+  symbols: "▸";
+  suffix: " ";
+}
+
+@counter-style kcn-bullet-dot {
+  system: cyclic;
+  symbols: "·";
+  suffix: " ";
+}
+
+/* ============================================================================
+   Base List Layout & Clean Hanging Indents
+   ============================================================================ */
+.tiptap-editor-content ul,
+.tiptap-editor-content ol,
+.doc-render-body ul,
+.doc-render-body ol {
+  list-style-position: outside;
+  padding-left: 1.75em;
+  margin-top: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.tiptap-editor-content li > ul,
+.tiptap-editor-content li > ol,
+.doc-render-body li > ul,
+.doc-render-body li > ol {
+  margin-top: 0.2rem;
+  margin-bottom: 0.2rem;
+  padding-left: 1.5em;
+}
+
+.tiptap-editor-content li,
+.doc-render-body li {
+  padding-left: 0.2em;
+}
+
+.tiptap-editor-content li > p,
+.doc-render-body li > p {
+  margin-bottom: 0.25rem;
+}
+
+.tiptap-editor-content li > p:last-child,
+.doc-render-body li > p:last-child {
+  margin-bottom: 0;
+}
+
+.tiptap-editor-content li::marker,
+.doc-render-body li::marker {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Legacy Fallback Rules (HTML without data-list-style)
+   Uses :where() on container so explicit [data-list-style="..."] always wins.
+   ============================================================================ */
+
+/* Bullet fallback: disc-circle-square (• -> ◦ -> ▪ -> –) */
+:where(.tiptap-editor-content, .doc-render-body) ul { list-style-type: kcn-bullet-disc; }
+:where(.tiptap-editor-content, .doc-render-body) ul > li > ul { list-style-type: kcn-bullet-circle; }
+:where(.tiptap-editor-content, .doc-render-body) ul > li > ul > li > ul { list-style-type: kcn-bullet-square; }
+:where(.tiptap-editor-content, .doc-render-body) ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-dash; }
+:where(.tiptap-editor-content, .doc-render-body) ul > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-disc; }
+:where(.tiptap-editor-content, .doc-render-body) ul > li > ul > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-circle; }
+
+/* Ordered fallback for id / en: id-official (1. -> a. -> 1) -> a) -> (1) -> (a)) */
+:where(.tiptap-editor-content, .doc-render-body) ol { list-style-type: decimal; }
+:where(.tiptap-editor-content, .doc-render-body) ol > li > ol { list-style-type: lower-alpha; }
+:where(.tiptap-editor-content, .doc-render-body) ol > li > ol > li > ol { list-style-type: kcn-decimal-paren; }
+:where(.tiptap-editor-content, .doc-render-body) ol > li > ol > li > ol > li > ol { list-style-type: kcn-lower-alpha-paren; }
+:where(.tiptap-editor-content, .doc-render-body) ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-decimal; }
+:where(.tiptap-editor-content, .doc-render-body) ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-lower-alpha; }
+:where(.tiptap-editor-content, .doc-render-body) ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: decimal; }
+
+/* Ordered fallback for ko: ko-official (1. -> 가. -> 1) -> 가) -> (1) -> (가) -> ① -> ㉮ -> 1.) */
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol { list-style-type: decimal; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol { list-style-type: kcn-hangul-dot; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol > li > ol { list-style-type: kcn-decimal-paren; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol > li > ol > li > ol { list-style-type: kcn-hangul-paren; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-decimal; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-hangul; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: circled-decimal; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-circled-hangul; }
+:where(.tiptap-editor-content, .doc-render-body).kcn-korean-official ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: decimal; }
+
+/* ============================================================================
+   Explicit Ordered List Presets (data-list-style="...")
+   Higher specificity via :is() + attribute selector so explicit choice always
+   overrides language fallback.
+   ============================================================================ */
+
+/* 1. ko-official: 1. -> 가. -> 1) -> 가) -> (1) -> (가) -> ① -> ㉮ -> 1. */
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] { list-style-type: decimal; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol { list-style-type: kcn-hangul-dot; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol > li > ol { list-style-type: kcn-decimal-paren; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol > li > ol > li > ol { list-style-type: kcn-hangul-paren; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-decimal; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-hangul; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: circled-decimal; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-circled-hangul; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="ko-official"] > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: decimal; }
+
+/* 2. id-official: 1. -> a. -> 1) -> a) -> (1) -> (a) */
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="id-official"] { list-style-type: decimal; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="id-official"] > li > ol { list-style-type: lower-alpha; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="id-official"] > li > ol > li > ol { list-style-type: kcn-decimal-paren; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="id-official"] > li > ol > li > ol > li > ol { list-style-type: kcn-lower-alpha-paren; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="id-official"] > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-decimal; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="id-official"] > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-lower-alpha; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="id-official"] > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: decimal; }
+
+/* 3. roman-alpha: I. -> A. -> 1. -> a. -> 1) -> (a) */
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="roman-alpha"] {
+  list-style-type: upper-roman;
+  padding-left: 2.1em;
+}
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="roman-alpha"] > li > ol { list-style-type: upper-alpha; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="roman-alpha"] > li > ol > li > ol { list-style-type: decimal; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="roman-alpha"] > li > ol > li > ol > li > ol { list-style-type: lower-alpha; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="roman-alpha"] > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-decimal-paren; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="roman-alpha"] > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: kcn-parenthesized-lower-alpha; }
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="roman-alpha"] > li > ol > li > ol > li > ol > li > ol > li > ol > li > ol { list-style-type: upper-roman; }
+
+/* 4. decimal-outline: 1. -> 1.1. -> 1.1.1. */
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"],
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li > ol,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li > ol > li > ol {
+  counter-reset: kcn-decimal-outline;
+  list-style-type: decimal;
+}
+
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] {
+  padding-left: 2em;
+}
+
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol {
+  padding-left: 2.4em;
+}
+
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol {
+  padding-left: 3em;
+}
+
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol {
+  padding-left: 3.5em;
+}
+
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li > ol > li,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li > ol > li > ol > li {
+  counter-increment: kcn-decimal-outline;
+}
+
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li::marker,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li::marker,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li::marker,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li::marker,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li > ol > li::marker,
+:is(.tiptap-editor-content, .doc-render-body) ol[data-list-style="decimal-outline"] > li > ol > li > ol > li > ol > li > ol > li > ol > li::marker {
+  content: counters(kcn-decimal-outline, ".") ". ";
+}
+
+/* ============================================================================
+   Explicit Bullet List Presets (data-list-style="...")
+   ============================================================================ */
+
+/* 1. disc-circle-square: • -> ◦ -> ▪ -> – */
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="disc-circle-square"] { list-style-type: kcn-bullet-disc; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="disc-circle-square"] > li > ul { list-style-type: kcn-bullet-circle; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="disc-circle-square"] > li > ul > li > ul { list-style-type: kcn-bullet-square; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="disc-circle-square"] > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-dash; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="disc-circle-square"] > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-disc; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="disc-circle-square"] > li > ul > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-circle; }
+
+/* 2. square-circle-dash: ▪ -> ◦ -> – -> · */
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="square-circle-dash"] { list-style-type: kcn-bullet-square; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="square-circle-dash"] > li > ul { list-style-type: kcn-bullet-circle; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="square-circle-dash"] > li > ul > li > ul { list-style-type: kcn-bullet-dash; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="square-circle-dash"] > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-dot; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="square-circle-dash"] > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-square; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="square-circle-dash"] > li > ul > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-circle; }
+
+/* 3. dash-arrow: – -> ▸ -> · */
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="dash-arrow"] { list-style-type: kcn-bullet-dash; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="dash-arrow"] > li > ul { list-style-type: kcn-bullet-arrow; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="dash-arrow"] > li > ul > li > ul { list-style-type: kcn-bullet-dot; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="dash-arrow"] > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-dash; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="dash-arrow"] > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-arrow; }
+:is(.tiptap-editor-content, .doc-render-body) ul[data-list-style="dash-arrow"] > li > ul > li > ul > li > ul > li > ul > li > ul { list-style-type: kcn-bullet-dot; }

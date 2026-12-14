@@ -351,6 +351,7 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                   fontStyle="sans"
                   colorLabels={t.composer}
                   tableLabels={t.composer.table}
+                  listLabels={t.composer.list}
                 />
               </div>
               <div

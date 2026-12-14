@@ -315,6 +315,7 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
             fontStyle={design.fontStyle}
             colorLabels={t.composer}
             tableLabels={t.composer.table}
+            listLabels={t.composer.list}
             paperMode
             toolbarRight={
               <button

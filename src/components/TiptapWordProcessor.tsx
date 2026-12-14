@@ -21,8 +21,6 @@ import {
   IndentDecrease,
   IndentIncrease,
   Italic,
-  List,
-  ListOrdered,
   Minus,
   Quote,
   Redo2,
@@ -31,12 +29,19 @@ import {
   Undo2,
 } from 'lucide-react';
 
+import { TRANSLATIONS } from '../i18n/translations';
 import type { DocumentFontStyle, Locale } from '../types';
 import { formatDictationInsertion } from '../utils/speechDictation';
 import { getOfficialDocFontClass } from './OfficialDocChrome';
 import { TextColorPicker, type TextColorLabels } from './TextColorPicker';
 import { TableControls, TableInsertButton, type TableLabels } from './TableControls';
 import { TabSpaces } from './TabSpaces';
+import { DocumentListStyle } from './ListStyleExtension';
+import {
+  BulletListSplitButton,
+  OrderedListSplitButton,
+  type ListStyleLabels,
+} from './ListStyleMenu';
 
 const INDENT_STEP_REM = 1.5;
 const MAX_INDENT_LEVEL = 8;
@@ -82,10 +87,12 @@ interface TiptapWordProcessorProps {
   toolbarRight?: React.ReactNode;
   colorLabels: TextColorLabels;
   tableLabels: TableLabels;
+  listLabels?: ListStyleLabels;
 }
 
 export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapWordProcessorProps>(
-  ({ value, onChange, placeholder, fontStyle, paperMode = false, contentLanguage, toolbarRight, colorLabels, tableLabels }, ref) => {
+  ({ value, onChange, placeholder, fontStyle, paperMode = false, contentLanguage, toolbarRight, colorLabels, tableLabels, listLabels }, ref) => {
+    const resolvedListLabels = listLabels ?? TRANSLATIONS[contentLanguage ?? 'ko'].composer.list;
     const fontClass = getOfficialDocFontClass(fontStyle);
     const koreanClass = contentLanguage === 'ko' ? ' kcn-korean-official' : '';
 
@@ -97,6 +104,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
         TextStyle,
         Color,
         BlockIndent,
+        DocumentListStyle,
         TabSpaces,
         TextAlign.configure({
           types: ['heading', 'paragraph'],
@@ -206,7 +214,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
     const changeIndent = (amount: number) => {
       const target = getIndentTarget();
       if (!target) return;
-      if (contentLanguage === 'ko' && target.type === 'listItem') {
+      if (target.type === 'listItem') {
         const chain = editor.chain().focus();
         if (amount > 0) chain.sinkListItem('listItem').run();
         else chain.liftListItem('listItem').run();
@@ -333,8 +341,9 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
           </button>
           <button
             type="button"
-            title="Decrease indent"
-            aria-label="Decrease indent"
+            title={resolvedListLabels.decreaseIndent}
+            aria-label={resolvedListLabels.decreaseIndent}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => changeIndent(-1)}
             className={btnClass(false)}
           >
@@ -342,8 +351,9 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
           </button>
           <button
             type="button"
-            title="Increase indent"
-            aria-label="Increase indent"
+            title={resolvedListLabels.increaseIndent}
+            aria-label={resolvedListLabels.increaseIndent}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => changeIndent(1)}
             className={btnClass(false)}
           >
@@ -352,24 +362,17 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
 
           <span className={dividerClass} aria-hidden="true" />
 
-          <button
-            type="button"
-            title="Bullet list"
-            aria-label="Bullet list"
-            onClick={() => editor.chain().focus().toggleBulletList().run()}
-            className={btnClass(editor.isActive('bulletList'))}
-          >
-            <List className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            title="Ordered list"
-            aria-label="Ordered list"
-            onClick={() => editor.chain().focus().toggleOrderedList().run()}
-            className={btnClass(editor.isActive('orderedList'))}
-          >
-            <ListOrdered className="w-3.5 h-3.5" />
-          </button>
+          <BulletListSplitButton
+            editor={editor}
+            paperMode={paperMode}
+            labels={resolvedListLabels}
+          />
+          <OrderedListSplitButton
+            editor={editor}
+            contentLanguage={contentLanguage}
+            paperMode={paperMode}
+            labels={resolvedListLabels}
+          />
           <button
             type="button"
             title="Blockquote"

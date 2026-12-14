@@ -19,6 +19,7 @@ test('table previews retain safe column widths while rejecting unsafe styles', (
       assert.ok(config.ALLOWED_TAGS.includes('colgroup'));
       assert.ok(config.ALLOWED_TAGS.includes('col'));
       assert.ok(config.ALLOWED_ATTR.includes('start'));
+      assert.ok(config.ALLOWED_ATTR.includes('data-list-style'));
       assert.ok(hook);
       const data = {
         attrName: 'style',
@@ -37,6 +38,23 @@ test('table previews retain safe column widths while rejecting unsafe styles', (
         const attr = { attrName: 'start', attrValue: value, keepAttr: true };
         hook({ nodeName: tag } as Element, attr);
         assert.equal(attr.keepAttr, allowed);
+      }
+      for (const [tag, value, allowed] of [
+        ['ol', 'ko-official', true],
+        ['ol', 'id-official', true],
+        ['ol', 'roman-alpha', true],
+        ['ol', 'decimal-outline', true],
+        ['ol', 'disc-circle-square', false],
+        ['ul', 'disc-circle-square', true],
+        ['ul', 'square-circle-dash', true],
+        ['ul', 'dash-arrow', true],
+        ['ul', 'ko-official', false],
+        ['ol', 'invalid-style', false],
+        ['div', 'ko-official', false],
+      ] as const) {
+        const attr = { attrName: 'data-list-style', attrValue: value, keepAttr: true };
+        hook({ nodeName: tag } as Element, attr);
+        assert.equal(attr.keepAttr, allowed, `${tag} ${value}`);
       }
       return '';
     },
