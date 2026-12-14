@@ -72,7 +72,7 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
 
   return (
     <article
-      className={`kcn-printable-doc ${fullPage ? 'kcn-a4-page' : ''} relative overflow-hidden rounded-md border border-[var(--kcn-paper-border)] bg-[var(--kcn-paper-bg)] text-[var(--kcn-paper-text)] ${fontClass} ${
+      className={`kcn-printable-doc ${fullPage ? 'kcn-a4-page' : ''} relative flex flex-col overflow-hidden rounded-md border border-[var(--kcn-paper-border)] bg-[var(--kcn-paper-bg)] text-[var(--kcn-paper-text)] ${fontClass} ${
         fullPage
           ? design.density === 'compact'
             ? 'p-8 text-[13px]'
@@ -84,7 +84,7 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
     >
       <DocBackgroundLayers design={design} />
 
-      <div className="relative z-10 space-y-6">
+      <div className="relative z-10 flex flex-1 flex-col gap-6">
         <DocLetterhead
           design={design}
           docNumber={docNumber}
@@ -130,23 +130,22 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
 
         {/* Sanitized Tiptap Body */}
         <section
-          className={`doc-render-body min-h-[220px] leading-relaxed text-neutral-900 overflow-x-auto${contentLanguage === 'ko' ? ' kcn-korean-official' : ''}`}
+          className={`doc-render-body flex-1 min-h-[220px] leading-relaxed text-neutral-900 overflow-x-auto${contentLanguage === 'ko' ? ' kcn-korean-official' : ''}`}
           dangerouslySetInnerHTML={{ __html: safeHtml }}
         />
 
         {/* Sender Signature, Official Seal & Footer */}
-        <footer className="pt-8 border-t border-neutral-200 space-y-6">
-          <div className="flex flex-wrap items-center justify-center gap-4 py-2">
-            <div className="text-center min-w-0">
+        <footer className="mt-auto pt-8 border-t border-neutral-200 space-y-6">
+          <div className="flex flex-col items-center justify-center py-5 min-h-[5.5rem] px-16 sm:px-24">
+            <div className="relative inline-block max-w-full text-center">
               <div className="text-base sm:text-lg font-bold tracking-[0.14em] text-neutral-950 break-words">
                 {senderOrg}
               </div>
-              {senderName && (
-                <div className="text-xs text-neutral-600 mt-1">{paper.sender} · {senderName}</div>
-              )}
+              <DocSealStamp design={design} sealUnlocked={sealUnlocked} paper={paper} anchored />
             </div>
-
-            <DocSealStamp design={design} sealUnlocked={sealUnlocked} paper={paper} />
+            {senderName && (
+              <div className="text-xs text-neutral-600 mt-1.5 text-center">{paper.sender} · {senderName}</div>
+            )}
           </div>
 
           {verificationUrl && (

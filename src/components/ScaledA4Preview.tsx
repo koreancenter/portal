@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { A4_LOGICAL_HEIGHT_PX, A4_LOGICAL_WIDTH_PX } from '../utils/a4Pagination';
 
-export const A4_LOGICAL_WIDTH_PX = 794;
+export { A4_LOGICAL_HEIGHT_PX, A4_LOGICAL_WIDTH_PX };
 
 export interface A4PreviewLayout {
   scale: number;

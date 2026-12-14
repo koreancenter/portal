@@ -228,7 +228,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
       <div
         className={
           paperMode
-            ? 'rounded-lg border border-transparent hover:border-neutral-200 focus-within:border-neutral-300 transition-colors'
+            ? 'flex-1 flex flex-col rounded-lg border border-transparent hover:border-neutral-200 focus-within:border-neutral-300 transition-colors'
             : 'rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] overflow-hidden'
         }
       >
@@ -236,6 +236,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
         <div
           role="toolbar"
           aria-label="Word processor formatting toolbar"
+          data-non-printable-chrome="true"
           className={
             paperMode
               ? 'flex flex-nowrap sm:flex-wrap items-center gap-0.5 overflow-x-auto rounded-lg border border-neutral-200 bg-neutral-50/95 px-2 py-1.5 mb-2'
@@ -421,7 +422,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
         <TableControls editor={editor} labels={tableLabels} paperMode={paperMode} />
 
         {/* Editor Area */}
-        <div className="overflow-x-auto">
+        <div className={paperMode ? 'flex-1 overflow-x-auto' : 'overflow-x-auto'}>
           <EditorContent editor={editor} />
         </div>
       </div>

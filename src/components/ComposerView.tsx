@@ -40,6 +40,12 @@ import {
 } from '../utils/autosave';
 import { extractVerificationToken } from '../utils/approval';
 import {
+  A4_LOGICAL_HEIGHT_PX,
+  computeA4PageMetrics,
+  formatPageCountLabel,
+  type A4PageMetrics,
+} from '../utils/a4Pagination';
+import {
   applyBackgroundAssetToDesign,
   applyFooterPresetToDesign,
   applyHeaderPresetToDesign,
@@ -60,7 +66,7 @@ import { OfficialDocPaper } from './OfficialDocPaper';
 import { ScaledA4Preview } from './ScaledA4Preview';
 import { RecipientDirectoryModal } from './RecipientDirectoryModal';
 import type { TiptapWordProcessorHandle } from './TiptapWordProcessor';
-import { Button, PageHeader } from './ui';
+import { Badge, Button, PageHeader } from './ui';
 import { ZoomablePaperStage } from './ZoomablePaperStage';
 
 const PRESET_DOCUMENT_TAGS = [
@@ -269,9 +275,65 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   const [voiceError, setVoiceError] = useState('');
 
   const editorRef = useRef<TiptapWordProcessorHandle>(null);
+  const composerPaperRef = useRef<HTMLElement | null>(null);
+  const previewPaperHostRef = useRef<HTMLDivElement | null>(null);
   const approvalSectionRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const speechLang = useMemo(() => localeToSpeechLang(activeLang), [activeLang]);
+  const [pageMetrics, setPageMetrics] = useState<A4PageMetrics>(() =>
+    computeA4PageMetrics(A4_LOGICAL_HEIGHT_PX, 0)
+  );
+
+  useEffect(() => {
+    const targetEl =
+      mode === 'write'
+        ? composerPaperRef.current
+        : (previewPaperHostRef.current?.querySelector('.kcn-printable-doc') as HTMLElement | null);
+    if (!targetEl) return;
+
+    const measure = () => {
+      let nonPrintableHeight = 0;
+      if (mode === 'write') {
+        const chromeNodes = targetEl.querySelectorAll<HTMLElement>('[data-non-printable-chrome="true"]');
+        chromeNodes.forEach((node) => {
+          const style = window.getComputedStyle(node);
+          const marginTop = Number.parseFloat(style.marginTop) || 0;
+          const marginBottom = Number.parseFloat(style.marginBottom) || 0;
+          nonPrintableHeight += node.offsetHeight + marginTop + marginBottom;
+        });
+      }
+      const next = computeA4PageMetrics(targetEl.offsetHeight, nonPrintableHeight, A4_LOGICAL_HEIGHT_PX);
+      setPageMetrics((prev) => {
+        if (
+          prev.estimatedPages === next.estimatedPages &&
+          prev.printableHeightPx === next.printableHeightPx &&
+          prev.pageBreakOffsetsPx.length === next.pageBreakOffsetsPx.length &&
+          prev.pageBreakOffsetsPx.every((v, idx) => v === next.pageBreakOffsetsPx[idx])
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(() => {
+      measure();
+    });
+    observer.observe(targetEl);
+
+    if (mode === 'write') {
+      const chromeNodes = targetEl.querySelectorAll<HTMLElement>('[data-non-printable-chrome="true"]');
+      chromeNodes.forEach((node) => observer.observe(node));
+    }
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [mode, activeLang, design.density, isDictating, voiceError]);
 
   const stopDictation = useCallback(() => {
     const rec = recognitionRef.current;
@@ -764,7 +826,21 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
       {/* Document Utility Controls */}
       <div className="grid grid-cols-1 lg:items-center gap-2.5 sm:gap-3">
-        <div className="grid grid-cols-[auto_minmax(0,1fr)] sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 sm:gap-3 w-full min-w-0">
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 w-full min-w-0">
+          {/* Estimated A4 Page Count Badge */}
+          <Badge
+            variant={pageMetrics.estimatedPages > 1 ? 'warn' : 'default'}
+            aria-live="polite"
+            className="font-mono tabular-nums whitespace-nowrap shrink-0"
+          >
+            {formatPageCountLabel(
+              pageMetrics.estimatedPages > 1
+                ? t.composer.pageCountOverflow
+                : t.composer.pageCountSingle,
+              pageMetrics.estimatedPages
+            )}
+          </Badge>
+
           {/* Page Zoom Slider (50% - 150%) */}
           <div
             role="group"
@@ -1163,6 +1239,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               approvalSteps={previewApprovalSteps}
               documentStatus={editingDocument?.status ?? 'draft'}
               editorRef={editorRef}
+              paperRef={composerPaperRef}
+              pageBreakOffsetsPx={pageMetrics.pageBreakOffsetsPx}
               speechLang={speechLang}
               isDictating={isDictating}
               interimTranscript={interimTranscript}
@@ -1324,7 +1402,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
       {/* TAB 2: Full A4 Preview */}
       {mode === 'preview' && (
-        <div className="w-full">
+        <div ref={previewPaperHostRef} className="w-full">
           <p className="mb-2 text-xs text-[var(--kcn-text-muted)]">{t.paper.previewNote}</p>
           <ZoomablePaperStage zoomPercent={pageZoom}>
             <ScaledA4Preview>

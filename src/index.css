@@ -332,7 +332,7 @@ html[data-theme="winter"] {
 
 .kcn-a4-page {
   width: min(100%, 794px);
-  aspect-ratio: 210 / 297;
+  min-height: 1123px;
   margin-inline: auto;
 }
 
@@ -374,10 +374,18 @@ html[data-theme="winter"] {
     margin: 0 !important;
     overflow: visible !important;
   }
+  .kcn-print-hidden {
+    display: none !important;
+  }
   .kcn-printable-doc {
-    position: fixed;
-    inset: 0;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
     width: 100%;
+    min-height: 100vh;
+    height: auto;
+    overflow: visible !important;
     padding: 16mm;
     background: #ffffff !important;
     color: #111827 !important;

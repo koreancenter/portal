@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { TranslationDict } from '../i18n/translations';
 import type { ApprovalStep, DocumentDesign, DocumentFontStyle, SecurityLevel } from '../types';
 import { isSafeDesignImageUrl } from '../utils/designAssets';
@@ -341,20 +341,39 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
   );
 };
 
-export const DocSealStamp: React.FC<{ design: DocumentDesign; sealUnlocked: boolean; paper: TranslationDict['paper'] }> = ({
+export const DocSealStamp: React.FC<{
+  design: DocumentDesign;
+  sealUnlocked: boolean;
+  paper: TranslationDict['paper'];
+  anchored?: boolean;
+}> = ({
   design,
   sealUnlocked,
   paper,
+  anchored = false,
 }) => {
   const safeSealImageUrl = useMemo(
     () => (isSafeDesignImageUrl(design.sealImageUrl) ? design.sealImageUrl : undefined),
     [design.sealImageUrl]
   );
+  const [isWideSignature, setIsWideSignature] = useState(false);
+
+  useEffect(() => {
+    setIsWideSignature(false);
+  }, [safeSealImageUrl]);
 
   if (!design.showSeal) return null;
 
+  const anchorPositionClass = !sealUnlocked
+    ? 'pointer-events-none select-none absolute top-1/2 right-0 z-10 -translate-y-1/2 translate-x-[115%]'
+    : isWideSignature
+    ? 'pointer-events-none select-none absolute top-1/2 right-0 z-10 -translate-y-1/2 translate-x-[55%]'
+    : 'pointer-events-none select-none absolute top-1/2 right-0 z-10 -translate-y-1/2 translate-x-[65%]';
+
+  let stampContent: React.ReactNode;
+
   if (!sealUnlocked) {
-    return (
+    stampContent = (
       <div
         aria-label={paper.sealPending}
         className="w-20 h-16 shrink-0 border border-dashed border-neutral-400 rounded-sm bg-neutral-50/80 flex items-center justify-center px-1.5 py-1 text-center text-[10px] font-medium leading-snug text-neutral-500"
@@ -362,27 +381,39 @@ export const DocSealStamp: React.FC<{ design: DocumentDesign; sealUnlocked: bool
         <span>{paper.sealPending}</span>
       </div>
     );
-  }
-
-  if (safeSealImageUrl) {
-    return (
+  } else if (safeSealImageUrl) {
+    stampContent = (
       <img
         src={safeSealImageUrl}
         alt={design.sealLabel || paper.seal}
         referrerPolicy="no-referrer"
-        className="w-16 h-16 shrink-0 object-contain"
+        onLoad={(e) => {
+          const img = e.currentTarget;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            setIsWideSignature(img.naturalWidth / img.naturalHeight > 1.35);
+          }
+        }}
+        className={`${
+          isWideSignature ? 'h-14 w-auto max-w-[7.5rem]' : 'w-16 h-16'
+        } shrink-0 object-contain bg-transparent mix-blend-multiply opacity-90 pointer-events-none select-none`}
       />
+    );
+  } else {
+    stampContent = (
+      <div
+        aria-label={design.sealLabel}
+        className="w-16 h-16 shrink-0 border-2 border-red-700/85 rounded-sm bg-transparent mix-blend-multiply opacity-90 flex items-center justify-center p-1 text-center text-[10px] font-bold leading-tight text-red-700/90 rotate-[-3deg] pointer-events-none select-none"
+      >
+        <span>{design.sealLabel}</span>
+      </div>
     );
   }
 
-  return (
-    <div
-      aria-label={design.sealLabel}
-      className="w-16 h-16 shrink-0 border-2 border-red-700/85 rounded-sm flex items-center justify-center p-1 text-center text-[10px] font-bold leading-tight text-red-700/90 rotate-[-3deg]"
-    >
-      <span>{design.sealLabel}</span>
-    </div>
-  );
+  if (anchored) {
+    return <div className={anchorPositionClass}>{stampContent}</div>;
+  }
+
+  return <>{stampContent}</>;
 };
 
 export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: TranslationDict['paper'] }> = ({ design, paper }) => {

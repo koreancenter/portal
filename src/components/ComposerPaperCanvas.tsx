@@ -10,6 +10,7 @@ import type {
   SecurityLevel,
 } from '../types';
 import { isOfficialSealUnlocked } from '../utils/approval';
+import { formatPageBreakGuideLabel } from '../utils/a4Pagination';
 import {
   DocBackgroundLayers,
   DocFooterSection,
@@ -39,6 +40,8 @@ interface ComposerPaperCanvasProps {
   approvalSteps: ApprovalStep[];
   documentStatus?: DocumentStatus;
   editorRef: React.RefObject<TiptapWordProcessorHandle | null>;
+  paperRef?: React.RefObject<HTMLElement | null>;
+  pageBreakOffsetsPx?: number[];
   speechLang: string;
   isDictating: boolean;
   interimTranscript: string;
@@ -79,6 +82,8 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
   approvalSteps,
   documentStatus = 'draft',
   editorRef,
+  paperRef,
+  pageBreakOffsetsPx = [],
   speechLang,
   isDictating,
   interimTranscript,
@@ -110,13 +115,37 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
 
   return (
     <article
-      className={`relative overflow-hidden rounded-md border border-[var(--kcn-paper-border)] bg-[var(--kcn-paper-bg)] text-[var(--kcn-paper-text)] shadow-xl ${fontClass} ${
+      ref={paperRef}
+      className={`relative flex flex-col min-h-[1123px] overflow-hidden rounded-md border border-[var(--kcn-paper-border)] bg-[var(--kcn-paper-bg)] text-[var(--kcn-paper-text)] shadow-xl ${fontClass} ${
         design.density === 'compact' ? 'p-4 sm:p-8 text-[13px]' : 'p-4 sm:p-11 text-[14px]'
       }`}
     >
       <DocBackgroundLayers design={design} />
 
-      <div className="relative z-10 space-y-6">
+      {pageBreakOffsetsPx.map((topPx, index) => {
+        const pageNum = index + 1;
+        const label = formatPageBreakGuideLabel(
+          t.composer.pageBreakGuide,
+          pageNum,
+          pageNum + 1
+        );
+        return (
+          <div
+            key={pageNum}
+            aria-hidden="true"
+            style={{ top: `${topPx}px` }}
+            className="pointer-events-none select-none print:hidden kcn-print-hidden absolute inset-x-0 z-20 -translate-y-1/2 flex items-center"
+          >
+            <div className="flex-1 border-t border-dashed border-amber-500/60" />
+            <span className="mx-2 rounded-full border border-amber-500/30 bg-amber-50/95 px-2.5 py-0.5 font-mono text-[10px] font-medium text-amber-700 shadow-xs">
+              {label}
+            </span>
+            <div className="flex-1 border-t border-dashed border-amber-500/60" />
+          </div>
+        );
+      })}
+
+      <div className="relative z-10 flex flex-1 flex-col gap-6">
         <DocLetterhead
           design={design}
           docNumber={docNumber}
@@ -286,11 +315,12 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
         </section>
 
         {/* Direct Paper Body Editor (Tiptap in Paper Mode) */}
-        <section className="space-y-2">
+        <section className="flex-1 flex flex-col gap-2">
           {isDictating && (
             <div
               role="status"
               aria-live="polite"
+              data-non-printable-chrome="true"
               className="rounded-md border border-neutral-300 bg-neutral-50 px-3 py-2 text-xs text-neutral-700 flex items-center justify-between gap-2"
             >
               <span className="truncate">
@@ -301,7 +331,7 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
           )}
 
           {voiceError && (
-            <p role="alert" className="text-xs font-medium text-red-600">
+            <p role="alert" data-non-printable-chrome="true" className="text-xs font-medium text-red-600">
               {voiceError}
             </p>
           )}
@@ -337,31 +367,36 @@ export const ComposerPaperCanvas: React.FC<ComposerPaperCanvasProps> = ({
         </section>
 
         {/* Editable Sender Signature & Official Seal (Matches OfficialDocPaper 1:1) */}
-        <footer className="pt-8 border-t border-neutral-200 space-y-6">
-          <div className="flex flex-wrap items-center justify-center gap-4 py-2">
-            <div className="text-center min-w-0 w-full sm:w-auto sm:min-w-[220px] max-w-md flex-1">
+        <footer className="mt-auto pt-8 border-t border-neutral-200 space-y-6">
+          <div className="flex flex-col items-center justify-center py-5 min-h-[5.5rem] px-16 sm:px-24">
+            <div className="relative inline-grid max-w-full items-center justify-items-center">
+              <span
+                aria-hidden="true"
+                className="invisible col-start-1 row-start-1 whitespace-pre px-2 py-1 sm:py-0.5 text-base sm:text-lg font-bold tracking-[0.14em]"
+              >
+                {senderOrg || t.composer.senderOrg || ' '}
+              </span>
               <input
                 type="text"
                 aria-label={t.composer.senderOrg}
                 value={senderOrg}
                 onChange={(e) => onChangeSenderOrg(e.target.value)}
                 placeholder={t.composer.senderOrg}
-                className="w-full text-center text-base sm:text-lg font-bold tracking-[0.14em] text-neutral-950 bg-transparent rounded px-2 py-1 sm:py-0.5 border border-transparent hover:border-neutral-300 focus:border-neutral-500 focus:bg-neutral-50/90 focus:outline-none transition-colors"
+                className="col-start-1 row-start-1 w-full min-w-[8ch] text-center text-base sm:text-lg font-bold tracking-[0.14em] text-neutral-950 bg-transparent rounded px-2 py-1 sm:py-0.5 border border-transparent hover:border-neutral-300 focus:border-neutral-500 focus:bg-neutral-50/90 focus:outline-none transition-colors"
               />
-              <div className="mt-1 inline-flex items-center justify-center gap-1 text-xs text-neutral-600">
-                <span className="shrink-0">{t.paper.sender} ·</span>
-                <input
-                  type="text"
-                  aria-label={t.composer.senderName}
-                  value={senderName}
-                  onChange={(e) => onChangeSenderName(e.target.value)}
-                  placeholder={t.composer.senderName}
-                  className="w-36 text-center text-xs text-neutral-700 bg-transparent rounded px-1.5 py-0.5 border border-transparent hover:border-neutral-300 focus:border-neutral-500 focus:bg-neutral-50/90 focus:outline-none transition-colors"
-                />
-              </div>
+              <DocSealStamp design={design} sealUnlocked={sealUnlocked} paper={t.paper} anchored />
             </div>
-
-            <DocSealStamp design={design} sealUnlocked={sealUnlocked} paper={t.paper} />
+            <div className="mt-1.5 inline-flex items-center justify-center gap-1 text-xs text-neutral-600">
+              <span className="shrink-0">{t.paper.sender} ·</span>
+              <input
+                type="text"
+                aria-label={t.composer.senderName}
+                value={senderName}
+                onChange={(e) => onChangeSenderName(e.target.value)}
+                placeholder={t.composer.senderName}
+                className="w-36 text-center text-xs text-neutral-700 bg-transparent rounded px-1.5 py-0.5 border border-transparent hover:border-neutral-300 focus:border-neutral-500 focus:bg-neutral-50/90 focus:outline-none transition-colors"
+              />
+            </div>
           </div>
 
           <DocFooterSection design={design} paper={t.paper} />

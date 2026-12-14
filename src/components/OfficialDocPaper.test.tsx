@@ -83,9 +83,12 @@ test('approval box uses configured column count and titles without requiring app
   assert.equal((markup.match(/min-w-\[64px\]/g) ?? []).length, design.approvalBoxLabels.length);
 });
 
-test('full-page previews opt into the fixed A4 page canvas', () => {
+test('full-page previews opt into the fixed A4 page canvas and pin the footer to the bottom', () => {
   const markup = renderToStaticMarkup(<OfficialDocPaper {...props} fullPage />);
   assert.ok(markup.includes('kcn-a4-page'));
+  assert.ok(markup.includes('flex flex-col'));
+  assert.ok(markup.includes('doc-render-body flex-1'));
+  assert.ok(markup.includes('<footer class="mt-auto'));
 });
 
 test('official numbering follows the content language, not translated labels', () => {
@@ -93,4 +96,32 @@ test('official numbering follows the content language, not translated labels', (
   const english = renderToStaticMarkup(<OfficialDocPaper {...props} contentLanguage="en" paper={TRANSLATIONS.ko.paper} />);
   assert.ok(korean.includes('kcn-korean-official'));
   assert.ok(!english.includes('kcn-korean-official'));
+});
+
+test('approved seal anchors to organization title with 1/3 overlap and ink blending', () => {
+  const textSealMarkup = renderToStaticMarkup(
+    <OfficialDocPaper {...props} documentStatus="approved" design={{ ...props.design, showSeal: true, sealImageUrl: undefined }} />
+  );
+  assert.ok(textSealMarkup.includes('relative inline-block'));
+  assert.ok(textSealMarkup.includes('translate-x-[65%]'));
+  assert.ok(textSealMarkup.includes('bg-transparent mix-blend-multiply opacity-90'));
+  assert.ok(textSealMarkup.includes('pointer-events-none select-none'));
+
+  const imageSealMarkup = renderToStaticMarkup(
+    <OfficialDocPaper
+      {...props}
+      documentStatus="approved"
+      design={{ ...props.design, showSeal: true, sealImageUrl: 'data:image/png;base64,AAAA' }}
+    />
+  );
+  assert.ok(imageSealMarkup.includes('translate-x-[65%]'));
+  assert.ok(imageSealMarkup.includes('bg-transparent mix-blend-multiply opacity-90'));
+});
+
+test('unapproved draft seal placeholder stays cleanly offset to the right of the organization title', () => {
+  const draftMarkup = renderToStaticMarkup(
+    <OfficialDocPaper {...props} documentStatus="draft" design={{ ...props.design, showSeal: true }} />
+  );
+  assert.ok(draftMarkup.includes('translate-x-[115%]'));
+  assert.ok(!draftMarkup.includes('translate-x-[65%]'));
 });
