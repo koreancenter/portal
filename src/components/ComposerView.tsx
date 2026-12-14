@@ -57,6 +57,7 @@ import {
 import { ComposerPaperCanvas } from './ComposerPaperCanvas';
 import { ComposerSaveTemplateModal } from './ComposerSaveTemplateModal';
 import { OfficialDocPaper } from './OfficialDocPaper';
+import { ScaledA4Preview } from './ScaledA4Preview';
 import { RecipientDirectoryModal } from './RecipientDirectoryModal';
 import type { TiptapWordProcessorHandle } from './TiptapWordProcessor';
 import { Button, PageHeader } from './ui';
@@ -1326,28 +1327,30 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         <div className="w-full">
           <p className="mb-2 text-xs text-[var(--kcn-text-muted)]">{t.paper.previewNote}</p>
           <ZoomablePaperStage zoomPercent={pageZoom}>
-            <OfficialDocPaper
-              paper={t.paper}
-              contentLanguage={activeLang}
-              docNumber={docNumber}
-              title={title || t.paper.untitled}
-              senderName={senderName}
-              senderOrg={senderOrg}
-              recipientName={recipientName}
-              recipientOrg={recipientOrg}
-              ccLine={ccLine}
-              securityLevel={securityLevel}
-              bodyHtml={bodyHtml}
-              design={design}
-              approvalSteps={previewApprovalSteps}
-              documentStatus={editingDocument?.status ?? 'draft'}
-              fullPage
-              verificationToken={
-                editingDocument
-                  ? extractVerificationToken(editingDocument.dispatches, editingDocument.verificationToken)
-                  : undefined
-              }
-            />
+            <ScaledA4Preview>
+              <OfficialDocPaper
+                paper={t.paper}
+                contentLanguage={activeLang}
+                docNumber={docNumber}
+                title={title || t.paper.untitled}
+                senderName={senderName}
+                senderOrg={senderOrg}
+                recipientName={recipientName}
+                recipientOrg={recipientOrg}
+                ccLine={ccLine}
+                securityLevel={securityLevel}
+                bodyHtml={bodyHtml}
+                design={design}
+                approvalSteps={previewApprovalSteps}
+                documentStatus={editingDocument?.status ?? 'draft'}
+                fullPage
+                verificationToken={
+                  editingDocument
+                    ? extractVerificationToken(editingDocument.dispatches, editingDocument.verificationToken)
+                    : undefined
+                }
+              />
+            </ScaledA4Preview>
           </ZoomablePaperStage>
         </div>
       )}

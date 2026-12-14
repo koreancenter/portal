@@ -418,7 +418,11 @@ function requireAuth(store: ServerStore): (req: AuthedRequest, res: Response, ne
         res.status(401).json({ error: 'Authentication required.' });
         return;
       }
-      if (user.mustChangePassword && req.path !== '/api/auth/change-password') {
+      if (
+        user.mustChangePassword &&
+        req.path !== '/api/auth/change-password' &&
+        req.path !== '/api/auth/session'
+      ) {
         res.status(403).json({ error: 'You must change your temporary password before continuing.' });
         return;
       }
@@ -533,6 +537,11 @@ async function startServer(): Promise<void> {
       adminLoginId: ADMIN_LOGIN_ID,
       runtime: 'Cloudflare Pages · D1 + R2 Compatible',
     });
+  });
+
+  app.get('/api/auth/session', requireAuth(store), (req: AuthedRequest, res) => {
+    const { sessionVersion: _sessionVersion, ...authUser } = req.authUser!;
+    res.json({ user: authUser });
   });
 
   // One-time first-run admin bootstrap (locks itself permanently once claimed or env is set)

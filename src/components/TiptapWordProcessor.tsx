@@ -121,13 +121,14 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
         },
       },
       onUpdate: ({ editor: ed }) => {
+        if (ed.isDestroyed || !ed.schema?.cached) return;
         onChange(ed.getHTML());
       },
     });
 
     // Sync fontStyle class dynamically when user switches typography in composer bar
     useEffect(() => {
-      if (!editor || editor.isDestroyed) return;
+      if (!editor || editor.isDestroyed || !editor.schema?.cached) return;
       editor.setOptions({
         editorProps: {
           attributes: {
@@ -142,7 +143,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
 
     // Sync external template load into Tiptap without clobbering active cursor typing
     useEffect(() => {
-      if (!editor || editor.isDestroyed) return;
+      if (!editor || editor.isDestroyed || !editor.schema?.cached) return;
       if (value !== editor.getHTML()) {
         editor.commands.setContent(value || '<p></p>', { emitUpdate: false });
       }
@@ -152,7 +153,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
       ref,
       () => ({
         insertText(rawText: string) {
-          if (!editor || editor.isDestroyed) return;
+          if (!editor || editor.isDestroyed || !editor.schema?.cached) return;
           const { from } = editor.state.selection;
           const charBefore =
             from > 1 ? editor.state.doc.textBetween(from - 1, from, '') : '';
@@ -165,7 +166,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
       [editor]
     );
 
-    if (!editor) return null;
+    if (!editor || editor.isDestroyed || !editor.schema?.cached) return null;
 
     const btnClass = (active: boolean) =>
       paperMode

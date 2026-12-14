@@ -98,6 +98,42 @@ function extractResetTokenFromHash(): string | null {
   return match ? match[1] : null;
 }
 
+const ACTIVE_TAB_STORAGE_KEY = 'kcn-portal-active-tab';
+const VALID_WORKSPACE_TABS: readonly WorkspaceTab[] = [
+  'overview',
+  'schedule',
+  'announcements',
+  'members',
+  'documents',
+  'design',
+  'composer',
+  'settings',
+];
+
+function loadStoredActiveTab(): WorkspaceTab {
+  try {
+    const stored = sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+    if (stored && (VALID_WORKSPACE_TABS as readonly string[]).includes(stored)) {
+      return stored as WorkspaceTab;
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+  return 'overview';
+}
+
+function saveStoredActiveTab(tab: WorkspaceTab | null): void {
+  try {
+    if (tab) {
+      sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tab);
+    } else {
+      sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+}
+
 export default function App() {
   const [locale, setLocale] = useState<Locale>(() => detectInitialLocale());
   const [theme, setTheme] = useState<ThemeId>('dark');
@@ -116,7 +152,7 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
 
   // Domain state (Local-First IndexedDB mirrored with Cloudflare D1/R2 API)
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => loadStoredActiveTab());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [members, setMembers] = useState<Member[]>([]);
@@ -223,6 +259,7 @@ export default function App() {
     setNotifications([]);
     setAnnouncements([]);
     setShowChangePasswordModal(false);
+    saveStoredActiveTab(null);
     setActiveTab('overview');
     void clearUserData.catch((error) => {
       console.error('Failed to clear the signed-out user cache.', error);
@@ -688,6 +725,13 @@ export default function App() {
   }
 
   if (!user) {
+    if (authStatusLoading && hasAuthToken()) {
+      return (
+        <div className="min-h-screen bg-[var(--kcn-bg)] text-[var(--kcn-text-muted)] flex items-center justify-center text-sm">
+          {t.common.loading}
+        </div>
+      );
+    }
     return (
       <>
         <AuthGate
@@ -760,6 +804,7 @@ export default function App() {
       setComposerInitialDesign(null);
       setComposerInitialBranchCode(null);
     }
+    saveStoredActiveTab(tab);
     setActiveTab(tab);
   };
 

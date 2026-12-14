@@ -275,7 +275,7 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
                   alt={design.organizationTitle || paper.logo}
                   referrerPolicy="no-referrer"
                   style={{ height: `${headerLogoHeight}px`, width: 'auto' }}
-                  className="shrink-0 object-contain max-w-[140px] sm:max-w-[180px]"
+                  className="shrink-0 object-contain max-w-[180px]"
                 />
               )}
               <div
@@ -435,7 +435,7 @@ export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: Transla
                 alt={design.organizationTitle || paper.footerLogo}
                 referrerPolicy="no-referrer"
                 style={{ height: `${footerLogoHeight}px`, width: 'auto' }}
-                className="shrink-0 object-contain max-w-[120px] sm:max-w-[140px]"
+                className="shrink-0 object-contain max-w-[140px]"
               />
             )}
             <div
