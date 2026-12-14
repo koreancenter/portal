@@ -33,17 +33,20 @@ import type {
   DocumentDesign,
   DocumentFontStyle,
   DocumentHeaderStyle,
+  DocumentLayoutPreset,
   MemberGroup,
 } from '../types';
 import {
   applyBackgroundAssetToDesign,
   applySealAssetToDesign,
+  applySignatureAssetToDesign,
+  normalizeLayoutPreset,
   readAndOptimizeImageFile,
 } from '../utils/designAssets';
 import { DesignSectionEditor, type DesignSectionEditorHandle } from './DesignSectionEditor';
 import { OfficialDocPaper } from './OfficialDocPaper';
 import { ScaledA4Preview } from './ScaledA4Preview';
-import { Button, PageHeader } from './ui';
+import { Button, PageHeader, Select } from './ui';
 
 interface DesignStudioViewProps {
   t: TranslationDict;
@@ -1274,6 +1277,25 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <Select
+                      id="studio-layout-preset"
+                      label={t.design.layoutPresetLabel}
+                      value={normalizeLayoutPreset(baseDesign.layoutPreset)}
+                      onChange={(e) =>
+                        setBaseDesign({
+                          ...baseDesign,
+                          layoutPreset: normalizeLayoutPreset(e.target.value),
+                        })
+                      }
+                      options={[
+                        { value: 'kcn-standard', label: t.design.layoutPresetKcn },
+                        { value: 'kr-official', label: t.design.layoutPresetKr },
+                        { value: 'id-dinas', label: t.design.layoutPresetId },
+                      ]}
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1">
                       {t.composer.designFont}
@@ -1348,6 +1370,97 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* Representative & Issue Profile (used automatically by id-dinas preset) */}
+                <div className="pt-3 border-t border-[var(--kcn-border)] space-y-3">
+                  <h3 className="text-xs font-semibold text-[var(--kcn-text-muted)]">
+                    {t.design.representativeProfileHeading}
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="studio-rep-name"
+                        className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1"
+                      >
+                        {t.design.representativeNameLabel}
+                      </label>
+                      <input
+                        id="studio-rep-name"
+                        type="text"
+                        value={baseDesign.representativeName ?? ''}
+                        onChange={(e) =>
+                          setBaseDesign({ ...baseDesign, representativeName: e.target.value })
+                        }
+                        placeholder="Budi Santoso"
+                        className="w-full rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-3 py-2 text-sm text-[var(--kcn-text)]"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="studio-rep-title"
+                        className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1"
+                      >
+                        {t.design.representativeTitleLabel}
+                      </label>
+                      <input
+                        id="studio-rep-title"
+                        type="text"
+                        value={baseDesign.representativeTitle ?? ''}
+                        onChange={(e) =>
+                          setBaseDesign({ ...baseDesign, representativeTitle: e.target.value })
+                        }
+                        placeholder="Ketua / Kepala Kantor"
+                        className="w-full rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-3 py-2 text-sm text-[var(--kcn-text)]"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="studio-issue-city"
+                        className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1"
+                      >
+                        {t.design.issueCityLabel}
+                      </label>
+                      <input
+                        id="studio-issue-city"
+                        type="text"
+                        value={baseDesign.issueCity ?? ''}
+                        onChange={(e) =>
+                          setBaseDesign({ ...baseDesign, issueCity: e.target.value })
+                        }
+                        placeholder="Jakarta / Denpasar"
+                        className="w-full rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-3 py-2 text-sm text-[var(--kcn-text)]"
+                      />
+                    </div>
+
+                    <div>
+                      <Select
+                        id="studio-rep-signature"
+                        label={t.design.representativeSignatureLabel}
+                        value={baseDesign.representativeSignatureAssetId || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) {
+                            setBaseDesign((prev) => applySignatureAssetToDesign(prev, null));
+                          } else {
+                            const found = inlineAssets.find((a) => a.id === val);
+                            if (found) {
+                              setBaseDesign((prev) => applySignatureAssetToDesign(prev, found));
+                            }
+                          }
+                        }}
+                      >
+                        <option value="">{t.design.noSignatureOption}</option>
+                        {inlineAssets.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+                </div>
               </section>
             </div>
           )}
@@ -1356,7 +1469,24 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
         {/* Right: Sticky Minimal Live A4 Preview */}
         <div className="xl:col-span-6 xl:sticky xl:top-20 space-y-3">
           <div className="rounded-xl border border-[var(--kcn-border)] bg-[var(--kcn-surface)] p-3.5 space-y-2.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <Select
+                aria-label={t.design.layoutPresetLabel}
+                value={normalizeLayoutPreset(baseDesign.layoutPreset)}
+                onChange={(e) =>
+                  setBaseDesign({
+                    ...baseDesign,
+                    layoutPreset: e.target.value as DocumentLayoutPreset,
+                  })
+                }
+                className="px-2.5 py-1.5 text-xs"
+                options={[
+                  { value: 'kcn-standard', label: t.design.layoutPresetKcn },
+                  { value: 'kr-official', label: t.design.layoutPresetKr },
+                  { value: 'id-dinas', label: t.design.layoutPresetId },
+                ]}
+              />
+
               <select
                 aria-label={t.design.selectHeaderPreset}
                 value={headerDraft.id || ''}

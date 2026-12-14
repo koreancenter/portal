@@ -22,6 +22,7 @@ import type {
   DesignLibrary,
   DocumentDesign,
   DocumentFontStyle,
+  DocumentLayoutPreset,
   DocumentTemplate,
   DocumentTranslations,
   Locale,
@@ -50,6 +51,7 @@ import {
   applyFooterPresetToDesign,
   applyHeaderPresetToDesign,
   applySealAssetToDesign,
+  normalizeLayoutPreset,
 } from '../utils/designAssets';
 import { generateOfficialDocNumber, normalizeTags } from '../utils/docNumber';
 import { DOCUMENT_LANGUAGES, getDocumentLanguages } from '../utils/documentLanguages';
@@ -66,7 +68,7 @@ import { OfficialDocPaper } from './OfficialDocPaper';
 import { ScaledA4Preview } from './ScaledA4Preview';
 import { RecipientDirectoryModal } from './RecipientDirectoryModal';
 import type { TiptapWordProcessorHandle } from './TiptapWordProcessor';
-import { Badge, Button, PageHeader } from './ui';
+import { Badge, Button, PageHeader, Select } from './ui';
 import { ZoomablePaperStage } from './ZoomablePaperStage';
 
 const PRESET_DOCUMENT_TAGS = [
@@ -227,10 +229,22 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   const [tagInput, setTagInput] = useState('');
   const [design, setDesign] = useState<DocumentDesign>(() => {
     if (editingDocument?.design) {
-      return { ...DEFAULT_DOCUMENT_DESIGN, ...editingDocument.design };
+      return {
+        ...DEFAULT_DOCUMENT_DESIGN,
+        ...editingDocument.design,
+        layoutPreset: normalizeLayoutPreset(
+          editingDocument.layoutPreset ?? editingDocument.design.layoutPreset
+        ),
+      };
     }
     if (initialTemplate?.design) {
-      return { ...DEFAULT_DOCUMENT_DESIGN, ...initialTemplate.design };
+      return {
+        ...DEFAULT_DOCUMENT_DESIGN,
+        ...initialTemplate.design,
+        layoutPreset: normalizeLayoutPreset(
+          initialTemplate.layoutPreset ?? initialTemplate.design.layoutPreset
+        ),
+      };
     }
     if (initialDesign) {
       return { ...DEFAULT_DOCUMENT_DESIGN, ...initialDesign };
@@ -693,6 +707,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         bodyHtml: translations[defaultLang]!.bodyHtml,
         securityLevel,
         status: submitForApproval ? 'pending_approval' : 'draft',
+        layoutPreset: normalizeLayoutPreset(design.layoutPreset),
         design,
         approvalSteps: previewApprovalSteps,
       });
@@ -734,6 +749,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         description: templateDesc.trim() || `${category} 템플릿`,
         defaultTitle: title.trim() || templateName.trim(),
         bodyHtml,
+        layoutPreset: normalizeLayoutPreset(design.layoutPreset),
         design,
         securityLevel,
         tags,
@@ -932,7 +948,34 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-5 gap-2 sm:gap-2.5">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-6 gap-2 sm:gap-2.5">
+          {/* Layout Preset Selector */}
+          <div>
+            <label
+              htmlFor="composer-layout-preset"
+              className="block text-[11px] font-semibold text-[var(--kcn-text-muted)] mb-1"
+            >
+              {t.design.layoutPresetLabel}
+            </label>
+            <Select
+              id="composer-layout-preset"
+              aria-label={t.design.layoutPresetLabel}
+              value={normalizeLayoutPreset(design.layoutPreset)}
+              onChange={(e) =>
+                setDesign((prev) => ({
+                  ...prev,
+                  layoutPreset: e.target.value as DocumentLayoutPreset,
+                }))
+              }
+              className="rounded-lg border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2.5 py-1.5 text-xs"
+              options={[
+                { value: 'kcn-standard', label: t.design.layoutPresetKcn },
+                { value: 'kr-official', label: t.design.layoutPresetKr },
+                { value: 'id-dinas', label: t.design.layoutPresetId },
+              ]}
+            />
+          </div>
+
           {/* Header Preset Selector */}
           <div>
             <label className="block text-[11px] font-semibold text-[var(--kcn-text-muted)] mb-1">
@@ -1418,6 +1461,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 ccLine={ccLine}
                 securityLevel={securityLevel}
                 bodyHtml={bodyHtml}
+                layoutPreset={design.layoutPreset}
+                attachmentsCount={editingDocument?.attachments?.length ?? 0}
                 design={design}
                 approvalSteps={previewApprovalSteps}
                 documentStatus={editingDocument?.status ?? 'draft'}

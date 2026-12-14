@@ -18,6 +18,7 @@ export const DEFAULT_MEMBER_GROUPS: MemberGroup[] = [
 ];
 
 export const DEFAULT_DOCUMENT_DESIGN: DocumentDesign = {
+  layoutPreset: 'kcn-standard',
   headerStyle: 'standard',
   fontStyle: 'sans',
   organizationTitle: '한국센터글로벌네트워크',

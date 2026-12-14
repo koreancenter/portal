@@ -748,6 +748,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                           }
                           securityLevel={previewVersion?.securityLevel ?? activeDoc.securityLevel}
                           bodyHtml={previewContent?.bodyHtml ?? activeDoc.bodyHtml}
+                          layoutPreset={previewVersion?.design?.layoutPreset ?? activeDoc.layoutPreset ?? activeDoc.design.layoutPreset}
+                          attachmentsCount={activeDoc.attachments.length}
                           design={previewVersion?.design ?? activeDoc.design}
                           approvalSteps={activeDoc.approvalSteps}
                           documentStatus={previewVersion?.status ?? activeDoc.status}
@@ -914,6 +916,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             issuedAt={pdfCaptureDoc.issuedAt || pdfCaptureDoc.updatedAt}
             securityLevel={pdfCaptureDoc.securityLevel}
             bodyHtml={pdfCaptureDoc.bodyHtml}
+            layoutPreset={pdfCaptureDoc.layoutPreset ?? pdfCaptureDoc.design.layoutPreset}
+            attachmentsCount={pdfCaptureDoc.attachments.length}
             design={pdfCaptureDoc.design}
             approvalSteps={pdfCaptureDoc.approvalSteps}
             documentStatus={pdfCaptureDoc.status}

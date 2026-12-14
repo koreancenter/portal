@@ -125,3 +125,79 @@ test('unapproved draft seal placeholder stays cleanly offset to the right of the
   assert.ok(draftMarkup.includes('translate-x-[115%]'));
   assert.ok(!draftMarkup.includes('translate-x-[65%]'));
 });
+
+test('legacy documents without layoutPreset fall back to kcn-standard', () => {
+  const legacyDesign = { ...props.design };
+  delete legacyDesign.layoutPreset;
+  const markup = renderToStaticMarkup(<OfficialDocPaper {...props} design={legacyDesign} />);
+  assert.ok(markup.includes('data-layout-preset="kcn-standard"'));
+});
+
+test('kr-official preset renders Korean enforcement footer, seal overlap, and strictly omits personal signature', () => {
+  const krDesign = {
+    ...props.design,
+    layoutPreset: 'kr-official' as const,
+    showSeal: true,
+    showApprovalBox: true,
+    representativeName: '홍길동 대표',
+    representativeTitle: '대표이사',
+    representativeSignatureUrl: 'data:image/png;base64,BBBB',
+  };
+  const markup = renderToStaticMarkup(
+    <OfficialDocPaper {...props} design={krDesign} documentStatus="approved" />
+  );
+  assert.ok(markup.includes('data-layout-preset="kr-official"'));
+  assert.ok(markup.includes('시행 KCN-HQ-2026-0001 (2026-03-02)'));
+  assert.ok(markup.includes('data-testid="kr-sender-block"'));
+  assert.ok(markup.includes('translate-x-[65%]'));
+  assert.ok(markup.includes('data-testid="kr-approval-summary"'));
+  // Strictly omits personal representative signature even when configured on org profile
+  assert.ok(!markup.includes('data:image/png;base64,BBBB'));
+  assert.ok(!markup.includes('data-testid="id-representative-signature"'));
+});
+
+test('id-dinas preset renders Kop Surat, Nomor/Lampiran/Hal, representative signature overlaid with seal, and conditional Tembusan', () => {
+  const idDesign = {
+    ...props.design,
+    layoutPreset: 'id-dinas' as const,
+    showSeal: true,
+    showApprovalBox: true,
+    issueCity: 'Denpasar',
+    representativeName: 'Budi Santoso',
+    representativeTitle: 'Kepala Kantor',
+    representativeSignatureUrl: 'data:image/png;base64,CCCC',
+  };
+  const markup = renderToStaticMarkup(
+    <OfficialDocPaper
+      {...props}
+      design={idDesign}
+      documentStatus="approved"
+      attachmentsCount={2}
+      ccLine="Sekretariat Pusat, Divisi Kerja Sama"
+      paper={TRANSLATIONS.id.paper}
+    />
+  );
+  assert.ok(markup.includes('data-layout-preset="id-dinas"'));
+  assert.ok(markup.includes('data-testid="id-kop-surat-header"'));
+  assert.ok(markup.includes('Nomor'));
+  assert.ok(markup.includes('2 berkas'));
+  assert.ok(markup.includes('Denpasar, 2 Maret 2026'));
+  assert.ok(markup.includes('Yth.'));
+  assert.ok(markup.includes('data-testid="id-signature-block"'));
+  assert.ok(markup.includes('data-testid="id-representative-signature"'));
+  assert.ok(markup.includes('data:image/png;base64,CCCC'));
+  assert.ok(markup.includes('data-testid="id-seal-overlay"'));
+  assert.ok(markup.includes('mix-blend-multiply'));
+  assert.ok(markup.includes('Kepala Kantor'));
+  assert.ok(markup.includes('Budi Santoso'));
+  assert.ok(markup.includes('data-testid="id-tembusan-block"'));
+  // No Korean approval grid box in id-dinas
+  assert.ok(!markup.includes('data-testid="kr-approval-summary"'));
+  assert.ok(!markup.includes('<table'));
+
+  // Tembusan is omitted when ccLine is empty
+  const noCcMarkup = renderToStaticMarkup(
+    <OfficialDocPaper {...props} design={idDesign} ccLine="" paper={TRANSLATIONS.id.paper} />
+  );
+  assert.ok(!noCcMarkup.includes('data-testid="id-tembusan-block"'));
+});

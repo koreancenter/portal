@@ -181,7 +181,10 @@ export interface DesignSectionPreset {
   updatedAt: string;
 }
 
+export type DocumentLayoutPreset = 'kcn-standard' | 'kr-official' | 'id-dinas';
+
 export interface DocumentDesign {
+  layoutPreset?: DocumentLayoutPreset;
   headerStyle: DocumentHeaderStyle;
   fontStyle: DocumentFontStyle;
   organizationTitle: string;
@@ -208,6 +211,11 @@ export interface DocumentDesign {
   footerShowDivider?: boolean;
   sealAssetId?: string;
   sealImageUrl?: string;
+  representativeName?: string;
+  representativeTitle?: string;
+  representativeSignatureAssetId?: string;
+  representativeSignatureUrl?: string;
+  issueCity?: string;
   backgroundAssetId?: string;
   backgroundImageUrl?: string;
   backgroundOpacity?: number;
@@ -276,6 +284,7 @@ export interface DocumentVersion {
   bodyHtml: string;
   securityLevel: SecurityLevel;
   status: DocumentStatus;
+  layoutPreset?: DocumentLayoutPreset;
   design: DocumentDesign;
   savedBy: string;
   savedAt: string;
@@ -302,6 +311,7 @@ export interface OfficialDocument {
   bodyHtml: string;
   securityLevel: SecurityLevel;
   status: DocumentStatus;
+  layoutPreset?: DocumentLayoutPreset;
   design: DocumentDesign;
   approvalSteps: ApprovalStep[];
   accessMemberIds?: string[];
@@ -364,6 +374,7 @@ export interface DocumentTemplate {
   description: string;
   defaultTitle: string;
   bodyHtml: string;
+  layoutPreset?: DocumentLayoutPreset;
   design: DocumentDesign;
   securityLevel: SecurityLevel;
   tags?: string[];

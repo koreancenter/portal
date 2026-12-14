@@ -416,6 +416,224 @@ export const DocSealStamp: React.FC<{
   return <>{stampContent}</>;
 };
 
+const ID_MONTHS = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+] as const;
+
+export function formatIndonesianDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate.trim());
+  if (!match) return isoDate;
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const monthName = ID_MONTHS[monthIdx];
+  if (!monthName || !Number.isFinite(day)) return isoDate;
+  return `${day} ${monthName} ${year}`;
+}
+
+export const DocApprovalCompactLine: React.FC<{
+  showApprovalBox: boolean;
+  approvalBoxLabels?: string[];
+  approvalSteps: ApprovalStep[];
+  paper: TranslationDict['paper'];
+}> = ({ showApprovalBox, approvalBoxLabels, approvalSteps, paper }) => {
+  const configuredLabels =
+    approvalBoxLabels?.slice(0, 8).map((label, index) => label.trim() || String(index + 1)) ?? [];
+  const columns =
+    configuredLabels.length > 0
+      ? configuredLabels.map((roleLabel, index) => ({
+          roleLabel,
+          step: approvalSteps[index],
+          key: `compact-configured-${index}`,
+        }))
+      : approvalSteps.map((step) => ({
+          roleLabel: step.roleLabel,
+          step,
+          key: `compact-step-${step.order}`,
+        }));
+
+  if (!showApprovalBox || columns.length === 0) return null;
+
+  return (
+    <div
+      data-testid="kr-approval-summary"
+      className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-neutral-300 pt-2.5 text-[11px] text-neutral-700"
+    >
+      {columns.map(({ roleLabel, step, key }) => (
+        <div key={key} className="inline-flex items-baseline gap-1.5">
+          <span className="text-neutral-500">{roleLabel}</span>
+          <span className="font-semibold text-neutral-900">{step?.approverName || '—'}</span>
+          {step?.status === 'approved' && (
+            <span className="font-mono text-[10px] tabular-nums text-emerald-700">
+              {paper.approved}
+              {step.actedAt ? ` ${step.actedAt.slice(5, 10)}` : ''}
+            </span>
+          )}
+          {step?.status === 'rejected' && (
+            <span className="font-mono text-[10px] text-red-700">{paper.rejected}</span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+export const DocKrOfficialHeader: React.FC<{
+  design: DocumentDesign;
+  paper: TranslationDict['paper'];
+}> = ({ design, paper }) => {
+  const safeHeaderLogoUrl = useMemo(
+    () => (isSafeDesignImageUrl(design.headerLogoUrl) ? design.headerLogoUrl : undefined),
+    [design.headerLogoUrl]
+  );
+  const headerLogoHeight = Math.min(96, Math.max(20, design.headerLogoHeightPx ?? 40));
+
+  return (
+    <header className="text-center pb-2 space-y-1">
+      {safeHeaderLogoUrl && (
+        <div className="flex justify-center pb-1">
+          <img
+            src={safeHeaderLogoUrl}
+            alt={design.organizationTitle || paper.logo}
+            referrerPolicy="no-referrer"
+            style={{ height: `${headerLogoHeight}px`, width: 'auto' }}
+            className="object-contain max-w-full"
+          />
+        </div>
+      )}
+      <h1 className="text-xl sm:text-2xl font-bold tracking-[0.18em] text-neutral-950">
+        {design.organizationTitle}
+      </h1>
+      {design.organizationSubtitle && (
+        <p className="text-[11px] tracking-wider text-neutral-500">{design.organizationSubtitle}</p>
+      )}
+    </header>
+  );
+};
+
+export const DocKopSuratHeader: React.FC<{
+  design: DocumentDesign;
+  paper: TranslationDict['paper'];
+}> = ({ design, paper }) => {
+  const safeHeaderLogoUrl = useMemo(
+    () => (isSafeDesignImageUrl(design.headerLogoUrl) ? design.headerLogoUrl : undefined),
+    [design.headerLogoUrl]
+  );
+  const headerLogoHeight = Math.min(100, Math.max(32, design.headerLogoHeightPx ?? 64));
+
+  return (
+    <header data-testid="id-kop-surat-header" className="pb-1">
+      <div className="flex items-center gap-4 pb-2.5">
+        {safeHeaderLogoUrl && (
+          <img
+            src={safeHeaderLogoUrl}
+            alt={design.organizationTitle || paper.logo}
+            referrerPolicy="no-referrer"
+            style={{ height: `${headerLogoHeight}px`, width: 'auto' }}
+            className="shrink-0 object-contain max-w-[110px]"
+          />
+        )}
+        <div className="flex-1 min-w-0 text-center space-y-0.5">
+          <h1 className="text-lg sm:text-xl font-bold uppercase tracking-wide text-neutral-950 leading-tight">
+            {design.organizationTitle}
+          </h1>
+          {design.organizationSubtitle && (
+            <p className="text-xs font-medium text-neutral-700">{design.organizationSubtitle}</p>
+          )}
+          {design.addressLine && (
+            <p className="text-[11px] text-neutral-600 leading-snug">{design.addressLine}</p>
+          )}
+          {design.contactLine && (
+            <p className="text-[11px] text-neutral-600 leading-snug">{design.contactLine}</p>
+          )}
+        </div>
+        {safeHeaderLogoUrl && (
+          <div aria-hidden="true" className="shrink-0 w-[64px] hidden sm:block" />
+        )}
+      </div>
+      {/* Classic Indonesian Kop Surat double rule (thick top + thin bottom) */}
+      <div aria-hidden="true" className="border-t-[3px] border-neutral-900" />
+      <div aria-hidden="true" className="mt-[2px] border-t border-neutral-900" />
+    </header>
+  );
+};
+
+export const DocIdSignatureBlock: React.FC<{
+  design: DocumentDesign;
+  senderOrg: string;
+  senderName: string;
+  sealUnlocked: boolean;
+  paper: TranslationDict['paper'];
+}> = ({ design, senderOrg, senderName, sealUnlocked, paper }) => {
+  const safeSignatureUrl = useMemo(
+    () =>
+      isSafeDesignImageUrl(design.representativeSignatureUrl)
+        ? design.representativeSignatureUrl
+        : undefined,
+    [design.representativeSignatureUrl]
+  );
+
+  const repTitle = design.representativeTitle?.trim() || senderOrg;
+  const showOrgSubtitle = Boolean(design.representativeTitle?.trim() && senderOrg.trim());
+  const repName = design.representativeName?.trim() || senderName.trim() || senderOrg;
+
+  return (
+    <div data-testid="id-signature-block" className="flex justify-end">
+      <div className="w-64 max-w-full text-center space-y-1">
+        <div className="text-[13px] font-semibold text-neutral-900 leading-snug">{repTitle}</div>
+        {showOrgSubtitle && (
+          <div className="text-xs text-neutral-700 leading-snug">{senderOrg}</div>
+        )}
+
+        <div className="relative mx-auto my-2 flex h-20 w-48 items-center justify-center">
+          {sealUnlocked ? (
+            <>
+              {safeSignatureUrl && (
+                <img
+                  src={safeSignatureUrl}
+                  alt={repName}
+                  referrerPolicy="no-referrer"
+                  data-testid="id-representative-signature"
+                  className="max-h-16 max-w-[160px] object-contain bg-transparent mix-blend-multiply opacity-90 pointer-events-none select-none"
+                />
+              )}
+              {design.showSeal && (
+                <div
+                  data-testid="id-seal-overlay"
+                  className={
+                    safeSignatureUrl
+                      ? 'pointer-events-none select-none absolute left-2 top-1/2 -translate-y-1/2 z-10'
+                      : 'pointer-events-none select-none'
+                  }
+                >
+                  <DocSealStamp design={design} sealUnlocked={sealUnlocked} paper={paper} />
+                </div>
+              )}
+            </>
+          ) : (
+            <DocSealStamp design={design} sealUnlocked={false} paper={paper} />
+          )}
+        </div>
+
+        <div className="text-[13px] font-bold underline underline-offset-4 text-neutral-950">
+          {repName}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: TranslationDict['paper'] }> = ({ design, paper }) => {
   const safeCustomFooterHtml = useMemo(
     () => (design.customFooterHtml?.trim() ? sanitizeDocumentHtml(design.customFooterHtml) : ''),

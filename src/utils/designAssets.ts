@@ -4,6 +4,7 @@ import type {
   DesignBackgroundFit,
   DesignSectionPreset,
   DocumentDesign,
+  DocumentLayoutPreset,
 } from '../types';
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -41,6 +42,13 @@ export function normalizeBackgroundFit(value: unknown): DesignBackgroundFit {
     return value;
   }
   return 'cover';
+}
+
+export function normalizeLayoutPreset(value: unknown): DocumentLayoutPreset {
+  if (value === 'kr-official' || value === 'id-dinas') {
+    return value;
+  }
+  return 'kcn-standard';
 }
 
 export function resolveAssetUrl(assetId: string | undefined, fallbackUrl: string | undefined, assets: DesignAsset[]): string | undefined {
@@ -81,6 +89,7 @@ export function sanitizeDocumentDesign(
 
   return {
     ...fallback,
+    layoutPreset: normalizeLayoutPreset(b.layoutPreset ?? fallback.layoutPreset),
     headerStyle:
       b.headerStyle === 'diplomatic' || b.headerStyle === 'minimal'
         ? b.headerStyle
@@ -146,6 +155,25 @@ export function sanitizeDocumentDesign(
         ? b.sealAssetId.trim().slice(0, 80)
         : undefined,
     sealImageUrl: isSafeDesignImageUrl(b.sealImageUrl) ? b.sealImageUrl : undefined,
+    representativeName:
+      typeof b.representativeName === 'string' && b.representativeName.trim()
+        ? b.representativeName.trim().slice(0, 80)
+        : undefined,
+    representativeTitle:
+      typeof b.representativeTitle === 'string' && b.representativeTitle.trim()
+        ? b.representativeTitle.trim().slice(0, 120)
+        : undefined,
+    representativeSignatureAssetId:
+      typeof b.representativeSignatureAssetId === 'string' && b.representativeSignatureAssetId.trim()
+        ? b.representativeSignatureAssetId.trim().slice(0, 80)
+        : undefined,
+    representativeSignatureUrl: isSafeDesignImageUrl(b.representativeSignatureUrl)
+      ? b.representativeSignatureUrl
+      : undefined,
+    issueCity:
+      typeof b.issueCity === 'string' && b.issueCity.trim()
+        ? b.issueCity.trim().slice(0, 80)
+        : undefined,
     backgroundAssetId:
       typeof b.backgroundAssetId === 'string' && b.backgroundAssetId.trim()
         ? b.backgroundAssetId.trim().slice(0, 80)
@@ -231,6 +259,24 @@ export function applySealAssetToDesign(
     showSeal: true,
     sealAssetId: asset.id,
     sealImageUrl: asset.dataUrl,
+  };
+}
+
+export function applySignatureAssetToDesign(
+  design: DocumentDesign,
+  asset: DesignAsset | null
+): DocumentDesign {
+  if (!asset || !isSafeDesignImageUrl(asset.dataUrl)) {
+    return {
+      ...design,
+      representativeSignatureAssetId: undefined,
+      representativeSignatureUrl: undefined,
+    };
+  }
+  return {
+    ...design,
+    representativeSignatureAssetId: asset.id,
+    representativeSignatureUrl: asset.dataUrl,
   };
 }
 
