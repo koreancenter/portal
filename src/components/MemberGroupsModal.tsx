@@ -4,7 +4,7 @@ import type { TranslationDict } from '../i18n/translations';
 import { apiClient } from '../lib/apiClient';
 import type { GroupMembership, GroupRole, GroupSettings, GroupVisibilityMode, Member, MemberGroup } from '../types';
 import { maskName } from '../utils/privacy';
-import { Badge, Button, Input, Modal, Select } from './ui';
+import { Button, Input, Modal, Select } from './ui';
 
 interface MemberGroupsModalProps {
   t: TranslationDict;
@@ -239,6 +239,7 @@ export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
               {loading && <p role="status">{t.common.loading}</p>}
               {isAdmin && settings && !loading && (
                 <div className="space-y-3 rounded-lg border border-[var(--kcn-border)] p-3">
+                  <h3 className="font-semibold">{t.members.groupSettingsHeading}</h3>
                   <Input
                     id="edit-group-name"
                     label={t.members.groupNameLabel}
@@ -272,9 +273,6 @@ export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
                       const locked = !isAdmin && (membership.groupRole === 'group_admin' || !member || member.role === 'admin');
                       return <li key={membership.memberId} className="flex flex-wrap items-center gap-2">
                         <span className="min-w-0 flex-1 text-sm">{member ? `${memberName(member)} (${member.loginId})` : membership.memberId}</span>
-                        <Badge variant={membership.groupRole === 'group_admin' ? 'accent' : 'default'}>
-                          {roleLabel(membership.groupRole)}
-                        </Badge>
                         <Select
                           aria-label={`${t.members.role} ${member ? memberName(member) : membership.memberId}`}
                           value={membership.groupRole}
