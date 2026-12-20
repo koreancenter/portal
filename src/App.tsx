@@ -465,9 +465,19 @@ export default function App() {
     consentPipa: boolean;
     consentUuPdp: boolean;
     consentCrossBorder: boolean;
+    issueAccount?: boolean;
   }) => {
     const res = await apiClient.createMember(payload);
     const updated = [res.member, ...members];
+    setMembers(updated);
+    await localDb.saveMembers(updated);
+    syncFromServer();
+    return res.issuedCredentials;
+  };
+
+  const handleIssueAccount = async (memberId: string) => {
+    const res = await apiClient.issueMemberAccount(memberId);
+    const updated = members.map((member) => (member.id === memberId ? res.member : member));
     setMembers(updated);
     await localDb.saveMembers(updated);
     syncFromServer();
@@ -934,6 +944,7 @@ export default function App() {
                 maskPii={maskPii}
                 onToggleMaskPii={handleToggleMaskPii}
                 onCreateMember={handleCreateMember}
+                onIssueAccount={handleIssueAccount}
                 onUpdateMember={handleUpdateMember}
                 onResetPassword={handleResetPassword}
                 onAnonymizeMember={handleAnonymizeMember}

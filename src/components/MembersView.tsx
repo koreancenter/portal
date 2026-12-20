@@ -34,6 +34,7 @@ import {
 } from '../utils/privacy';
 import { MemberGroupsModal } from './MemberGroupsModal';
 import { MemberEditModal } from './MemberEditModal';
+import { MemberGroupSelect } from './MemberGroupSelect';
 import { Button, PageHeader } from './ui';
 
 interface MembersViewProps {
@@ -58,7 +59,9 @@ interface MembersViewProps {
     consentPipa: boolean;
     consentUuPdp: boolean;
     consentCrossBorder: boolean;
+    issueAccount?: boolean;
   }) => Promise<{ loginId: string; temporaryPassword: string } | null>;
+  onIssueAccount: (memberId: string) => Promise<{ loginId: string; temporaryPassword: string } | null>;
   onUpdateMember: (memberId: string, payload: MemberUpdatePayload) => Promise<void>;
   onResetPassword: (memberId: string) => Promise<{ loginId: string; temporaryPassword: string } | null>;
   onAnonymizeMember: (memberId: string) => Promise<void>;
@@ -77,6 +80,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   maskPii,
   onToggleMaskPii,
   onCreateMember,
+  onIssueAccount,
   onUpdateMember,
   onResetPassword,
   onAnonymizeMember,
@@ -93,6 +97,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const [manageableMemberIds, setManageableMemberIds] = useState<Set<string>>(new Set());
   const [groupMemberLookupFailed, setGroupMemberLookupFailed] = useState(false);
   const [issuedCreds, setIssuedCreds] = useState<{ loginId: string; temporaryPassword: string } | null>(null);
+  const [registeredOnlyName, setRegisteredOnlyName] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [confirmEraseId, setConfirmEraseId] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
@@ -110,6 +115,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const [consentPipa, setConsentPipa] = useState(true);
   const [consentUuPdp, setConsentUuPdp] = useState(true);
   const [consentCrossBorder, setConsentCrossBorder] = useState(true);
+  const [issueAccountOnCreate, setIssueAccountOnCreate] = useState(false);
 
   const isAdmin = currentUser.role === 'admin';
   const canManageMembers = isAdmin;
@@ -238,16 +244,22 @@ export const MembersView: React.FC<MembersViewProps> = ({
         consentPipa,
         consentUuPdp,
         consentCrossBorder,
+        issueAccount: issueAccountOnCreate,
       });
       if (creds) {
         setIssuedCreds(creds);
-        setShowCreateModal(false);
-        setFullName('');
-        setOrganization('');
-        setTitle('');
-        setEmail('');
-        setPhone('');
+        setRegisteredOnlyName(null);
+      } else {
+        setRegisteredOnlyName(fullName.trim());
+        setIssuedCreds(null);
       }
+      setShowCreateModal(false);
+      setFullName('');
+      setOrganization('');
+      setTitle('');
+      setEmail('');
+      setPhone('');
+      setIssueAccountOnCreate(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to create member');
     } finally {
@@ -310,6 +322,29 @@ export const MembersView: React.FC<MembersViewProps> = ({
           </>
         }
       />
+
+      {/* Registered-only Notice */}
+      {registeredOnlyName && (
+        <div
+          role="status"
+          aria-label={t.members.registeredNoticeTitle}
+          className="rounded-xl border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface-alt)] px-5 py-4 flex items-start justify-between gap-4"
+        >
+          <div>
+            <h2 className="text-sm font-bold text-[var(--kcn-text)]">
+              {t.members.registeredNoticeTitle} · {registeredOnlyName}
+            </h2>
+            <p className="text-sm text-[var(--kcn-text-muted)] mt-1">{t.members.registeredNoticeDesc}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRegisteredOnlyName(null)}
+            className="text-sm font-medium text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer shrink-0"
+          >
+            {t.common.close}
+          </button>
+        </div>
+      )}
 
       {/* One-time Issued Credentials Notice */}
       {issuedCreds && (
@@ -491,7 +526,12 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       {maskPii && !isAnon ? maskName(m.fullName) : m.fullName}
                     </div>
                     <div className="text-xs font-mono text-[var(--kcn-text-muted)] mt-0.5 tabular-nums">
-                      {m.loginId} · {isAnon ? t.common.anonymized : t.common.active}
+                      {m.loginId} ·{' '}
+                      {isAnon
+                        ? t.common.anonymized
+                        : m.hasAccount === false
+                          ? t.members.accountNotIssued
+                          : t.common.active}
                     </div>
                   </div>
                   <span className="shrink-0 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--kcn-text)]">
@@ -541,18 +581,42 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
                   {canManageMembers && !isAnon && (isAdmin || m.role !== 'admin') && (
                     <>
-                      <button
-                        type="button"
-                        aria-label={`${t.members.resetPassword} ${m.loginId}`}
-                        title={t.members.resetPassword}
-                        onClick={async () => {
-                          const creds = await onResetPassword(m.id);
-                          if (creds) setIssuedCreds(creds);
-                        }}
-                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
-                      >
-                        <KeyRound className="w-4 h-4" aria-hidden="true" />
-                      </button>
+                      {m.hasAccount === false ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`${t.members.issueAccount} ${m.loginId}`}
+                          title={t.members.issueAccount}
+                          onClick={async () => {
+                            try {
+                              const creds = await onIssueAccount(m.id);
+                              if (creds) {
+                                setIssuedCreds(creds);
+                                setRegisteredOnlyName(null);
+                              }
+                            } catch (err) {
+                              setFormError(err instanceof Error ? err.message : 'Failed to issue account');
+                            }
+                          }}
+                        >
+                          <UserPlus className="w-4 h-4" aria-hidden="true" />
+                          {t.members.issueAccount}
+                        </Button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`${t.members.resetPassword} ${m.loginId}`}
+                          title={t.members.resetPassword}
+                          onClick={async () => {
+                            const creds = await onResetPassword(m.id);
+                            if (creds) setIssuedCreds(creds);
+                          }}
+                          className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                        >
+                          <KeyRound className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      )}
 
                       {confirmEraseId === m.id ? (
                         <span className="inline-flex items-center gap-2 ml-auto">
@@ -637,8 +701,12 @@ export const MembersView: React.FC<MembersViewProps> = ({
                   <tr key={m.id} className="hover:bg-[var(--kcn-surface-alt)] transition-colors">
                     <td className="py-4 px-5 font-mono text-[13px] whitespace-nowrap tabular-nums">
                       <div className="font-semibold text-[var(--kcn-text)]">{m.loginId}</div>
-                      <div className="text-xs text-[var(--kcn-text-subtle)] mt-0.5">
-                        {isAnon ? t.common.anonymized : t.common.active}
+                      <div className={`text-xs mt-0.5 ${!isAnon && m.hasAccount === false ? 'text-[var(--kcn-warn)] font-medium' : 'text-[var(--kcn-text-subtle)]'}`}>
+                        {isAnon
+                          ? t.common.anonymized
+                          : m.hasAccount === false
+                            ? t.members.accountNotIssued
+                            : t.common.active}
                       </div>
                     </td>
                     <td className="py-4 px-5 whitespace-nowrap">
@@ -696,18 +764,42 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
                         {canManageMembers && !isAnon && (isAdmin || m.role !== 'admin') && (
                           <>
-                            <button
-                              type="button"
-                              aria-label={`${t.members.resetPassword} ${m.loginId}`}
-                              title={t.members.resetPassword}
-                              onClick={async () => {
-                                const creds = await onResetPassword(m.id);
-                                if (creds) setIssuedCreds(creds);
-                              }}
-                              className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
-                            >
-                              <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
+                            {m.hasAccount === false ? (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                aria-label={`${t.members.issueAccount} ${m.loginId}`}
+                                title={t.members.issueAccount}
+                                onClick={async () => {
+                                  try {
+                                    const creds = await onIssueAccount(m.id);
+                                    if (creds) {
+                                      setIssuedCreds(creds);
+                                      setRegisteredOnlyName(null);
+                                    }
+                                  } catch (err) {
+                                    setFormError(err instanceof Error ? err.message : 'Failed to issue account');
+                                  }
+                                }}
+                              >
+                                <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                                {t.members.issueAccount}
+                              </Button>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={`${t.members.resetPassword} ${m.loginId}`}
+                                title={t.members.resetPassword}
+                                onClick={async () => {
+                                  const creds = await onResetPassword(m.id);
+                                  if (creds) setIssuedCreds(creds);
+                                }}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                             {confirmEraseId === m.id ? (
                               <span className="inline-flex items-center gap-1.5 pl-1">
                                 <button
@@ -817,24 +909,18 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40"
                     />
                   </div>
-                  <div>
-                    <label htmlFor="m-branch" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
-                      {t.members.branchCode}
-                    </label>
-                    <select
+                  <div className="sm:col-span-2">
+                    <MemberGroupSelect
                       id="m-branch"
+                      label={t.members.branchCode}
                       value={branchCode}
-                      onChange={(e) => handleGroupSelect(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-sm sm:text-[15px] text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)]"
-                    >
-                      {groups.map((g) => (
-                        <option key={g.code} value={g.code}>
-                          {g.code} — {g.name}
-                        </option>
-                      ))}
-                    </select>
+                      groups={groups}
+                      searchPlaceholder={t.members.groupSearchPlaceholder}
+                      noMatchesLabel={t.members.groupNoMatches}
+                      onChange={handleGroupSelect}
+                    />
                   </div>
-                  <div>
+                  <div className="sm:col-span-2">
                     <label htmlFor="m-role" className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
                       {t.members.role}
                     </label>
@@ -914,6 +1000,22 @@ export const MembersView: React.FC<MembersViewProps> = ({
                   </label>
                 </div>
 
+                {/* Optional Account Issuance Toggle */}
+                <div className="rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface-alt)] p-4 space-y-1.5">
+                  <label className="flex items-start gap-2.5 text-sm font-medium text-[var(--kcn-text)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={issueAccountOnCreate}
+                      onChange={(e) => setIssueAccountOnCreate(e.target.checked)}
+                      className="mt-1 accent-[var(--kcn-accent)]"
+                    />
+                    <span>{t.members.issueAccountOnCreate}</span>
+                  </label>
+                  <p className="text-xs text-[var(--kcn-text-muted)] pl-6">
+                    {t.members.issueAccountOnCreateHint}
+                  </p>
+                </div>
+
                 {formError && (
                   <p role="alert" className="text-sm font-medium text-[var(--kcn-danger)]">
                     {formError}
@@ -934,7 +1036,11 @@ export const MembersView: React.FC<MembersViewProps> = ({
                   disabled={submitting}
                   className="rounded-lg bg-[var(--kcn-accent)] px-5 py-2.5 text-sm font-bold text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? t.common.loading : t.members.addMember}
+                  {submitting
+                    ? t.common.loading
+                    : issueAccountOnCreate
+                      ? `${t.members.addMember} + ${t.members.issueAccount}`
+                      : t.members.addMember}
                 </button>
               </div>
             </form>

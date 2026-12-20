@@ -42,6 +42,7 @@ export interface Member {
   title: string;
   role: MemberRole;
   status: MemberStatus;
+  hasAccount?: boolean;
   jurisdiction: Jurisdiction;
   consentPipa: boolean;
   consentUuPdp: boolean;
@@ -387,6 +388,7 @@ export interface PrivacyAuditEntry {
   actorLoginId: string;
   action:
     | 'member_created'
+    | 'account_issued'
     | 'member_updated'
     | 'password_reset'
     | 'password_changed'

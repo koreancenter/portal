@@ -241,13 +241,22 @@ export const apiClient = {
     consentPipa: boolean;
     consentUuPdp: boolean;
     consentCrossBorder: boolean;
+    issueAccount?: boolean;
   }) {
     return apiFetch<{
       member: Member;
-      issuedCredentials: { loginId: string; temporaryPassword: string };
+      issuedCredentials: { loginId: string; temporaryPassword: string } | null;
     }>('/api/members', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+  issueMemberAccount(memberId: string) {
+    return apiFetch<{
+      member: Member;
+      issuedCredentials: { loginId: string; temporaryPassword: string };
+    }>(`/api/members/${encodeURIComponent(memberId)}/issue-account`, {
+      method: 'POST',
     });
   },
   updateMember(memberId: string, payload: MemberUpdatePayload) {

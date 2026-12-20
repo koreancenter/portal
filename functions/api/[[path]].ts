@@ -329,6 +329,7 @@ function rowToMember(r: Record<string, unknown>): Member {
       r.role === 'admin' || r.role === 'approver' || r.role === 'author' ? r.role : 'member'
     ) as MemberRole,
     status: (r.status === 'suspended' || r.status === 'anonymized' ? r.status : 'active') as MemberStatus,
+    hasAccount: Boolean(r.password_hash),
     jurisdiction: (r.jurisdiction === 'ID' || r.jurisdiction === 'GLOBAL' ? r.jurisdiction : 'KR') as Jurisdiction,
     consentPipa: Boolean(r.consent_pipa),
     consentUuPdp: Boolean(r.consent_uu_pdp),
@@ -1578,7 +1579,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       .run();
 
     const row = await db
-      .prepare('SELECT * FROM members WHERE LOWER(login_id) = ? AND LOWER(email) = ? AND status = ?')
+      .prepare("SELECT * FROM members WHERE LOWER(login_id) = ? AND LOWER(email) = ? AND status = ? AND password_hash != ''")
       .bind(loginId.toLowerCase(), email, 'active')
       .first<Record<string, unknown>>();
 
@@ -2562,7 +2563,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ ok: true });
   }
 
-  // Members: Create & issue one-time password (Admin & Author; only Admin can create Admin accounts)
+  // Members: Create member record (optionally issue one-time portal credentials)
   if (path === '/api/members' && method === 'POST') {
     if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -2576,6 +2577,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       return json({ error: 'Full name, email, and organization are required.' }, 400);
     }
 
+    const issueAccount = b.issueAccount !== false;
     const requestedRole = (
       b.role === 'admin' || b.role === 'approver' || b.role === 'author' ? b.role : 'member'
     ) as MemberRole;
@@ -2591,8 +2593,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         ? customLoginId
         : generateMemberLoginId(branchCode, existingLoginIds);
 
-    const tempPassword = generateStrongPassword();
-    const passwordHash = await hashPasswordPbkdf2(tempPassword);
+    const tempPassword = issueAccount ? generateStrongPassword() : null;
+    const passwordHash = tempPassword ? await hashPasswordPbkdf2(tempPassword) : '';
+    const mustChangePassword = issueAccount ? 1 : 0;
     const now = new Date().toISOString();
     const retentionDate = new Date(Date.now() + 1000 * 60 * 60 * 24 * 365 * 3).toISOString().slice(0, 10);
 
@@ -2613,6 +2616,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       title: String(b.title || '').trim(),
       role: requestedRole,
       status: 'active',
+      hasAccount: issueAccount,
       jurisdiction: (b.jurisdiction === 'ID' || b.jurisdiction === 'GLOBAL' ? b.jurisdiction : 'KR') as Jurisdiction,
       consentPipa: Boolean(b.consentPipa),
       consentUuPdp: Boolean(b.consentUuPdp),
@@ -2630,12 +2634,13 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           branch_code, branch_name, title, role, status, jurisdiction,
           consent_pipa, consent_uu_pdp, consent_cross_border,
           consent_recorded_at, retention_until, created_at, updated_at
-        ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         member.id,
         member.loginId,
         passwordHash,
+        mustChangePassword,
         member.fullName,
         member.email,
         member.phone,
@@ -2663,11 +2668,19 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       actorLoginId: user.loginId,
       action: 'member_created',
       targetId: member.id,
-      detail: `Issued account ${loginId} (${member.branchCode})`,
+      detail: issueAccount
+        ? `Issued account ${loginId} (${member.branchCode})`
+        : `Registered member ${member.fullName} without portal account (${member.branchCode})`,
       jurisdiction: member.jurisdiction,
     });
 
-    return json({ member, issuedCredentials: { loginId, temporaryPassword: tempPassword } }, 201);
+    return json(
+      {
+        member,
+        issuedCredentials: tempPassword ? { loginId, temporaryPassword: tempPassword } : null,
+      },
+      201
+    );
   }
 
   const memberUpdateMatch = /^\/api\/members\/([^/]+)$/.exec(path);
@@ -2777,6 +2790,42 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ member: updated });
   }
 
+  // Members: Issue portal account for an already-registered member
+  const issueAccountMatch = /^\/api\/members\/([^/]+)\/issue-account$/.exec(path);
+  if (issueAccountMatch && method === 'POST') {
+    if (!canManageMembers) return json({ error: 'Member management privileges required.' }, 403);
+    const memberId = decodeURIComponent(issueAccountMatch[1]);
+    const row = await db.prepare('SELECT * FROM members WHERE id = ?').bind(memberId).first();
+    if (!row || row.status === 'anonymized') {
+      return json({ error: 'Active member not found.' }, 404);
+    }
+    const member = rowToMember(row);
+    if (member.role !== 'member' && !isAdmin) {
+      return json({ error: '관리자 및 결재자 권한 계정은 관리자만 발급할 수 있습니다.' }, 403);
+    }
+    if (member.hasAccount) {
+      return json({ error: 'Account has already been issued for this member.' }, 409);
+    }
+    const tempPassword = generateStrongPassword();
+    const passwordHash = await hashPasswordPbkdf2(tempPassword);
+    const updatedAt = new Date().toISOString();
+    await db
+      .prepare('UPDATE members SET password_hash = ?, must_change_password = 1, auth_version = auth_version + 1, updated_at = ? WHERE id = ?')
+      .bind(passwordHash, updatedAt, member.id)
+      .run();
+    await ensurePasswordResetTable(db);
+    await db.prepare('DELETE FROM password_reset_tokens WHERE member_id = ?').bind(member.id).run();
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'account_issued',
+      targetId: member.id,
+      detail: `Issued portal account ${member.loginId}`,
+      jurisdiction: member.jurisdiction,
+    });
+    const updatedMember: Member = { ...member, hasAccount: true, updatedAt };
+    return json({ member: updatedMember, issuedCredentials: { loginId: member.loginId, temporaryPassword: tempPassword } });
+  }
+
   // Members: Reset password (Admin & Author; non-admin cannot reset admin accounts)
   const resetPwMatch = /^\/api\/members\/([^/]+)\/reset-password$/.exec(path);
   if (resetPwMatch && method === 'POST') {
@@ -2789,6 +2838,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const member = rowToMember(row);
     if (member.role !== 'member' && !isAdmin) {
       return json({ error: '관리자 및 결재자 계정의 비밀번호는 관리자만 재발급할 수 있습니다.' }, 403);
+    }
+    if (!member.hasAccount) {
+      return json({ error: 'Account has not been issued yet. Issue an account first.' }, 400);
     }
     const tempPassword = generateStrongPassword();
     const passwordHash = await hashPasswordPbkdf2(tempPassword);
