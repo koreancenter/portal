@@ -436,32 +436,26 @@ export const MembersView: React.FC<MembersViewProps> = ({
             )}
           </div>
 
-          <div className="w-full sm:w-auto flex items-center gap-1 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] p-1 overflow-x-auto max-w-full">
-            <button
-              type="button"
-              onClick={() => setBranchFilter('all')}
-              className={`min-h-[36px] px-3 py-1.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                branchFilter === 'all'
-                  ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] font-semibold'
-                  : 'text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
-              }`}
-            >
-              {t.common.all} ({members.length})
-            </button>
-            {branches.map((code) => (
-              <button
-                key={code}
-                type="button"
-                onClick={() => setBranchFilter(code)}
-                className={`min-h-[36px] px-3 py-1.5 text-sm font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  branchFilter === code
-                    ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)] font-semibold'
-                    : 'text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
-                }`}
-              >
-                {code}
-              </button>
-            ))}
+          <div className="w-full sm:w-[260px] md:w-[300px] shrink-0">
+            <MemberGroupSelect
+              id="members-branch-filter"
+              ariaLabel={t.members.branchCode}
+              value={branchFilter}
+              groups={branches.map((code) => {
+                const matched = groups.find((g) => g.code === code);
+                const fallbackMember = matched ? null : members.find((m) => m.branchCode === code);
+                return {
+                  code,
+                  name: matched?.name || fallbackMember?.branchName || code,
+                };
+              })}
+              allOption={{ value: 'all', label: `${t.common.all} (${members.length})` }}
+              searchPlaceholder={t.members.groupSearchPlaceholder}
+              noMatchesLabel={t.members.groupNoMatches}
+              placementMode="popover"
+              popoverAlign="right"
+              onChange={setBranchFilter}
+            />
           </div>
         </div>
 

@@ -4,21 +4,31 @@ import type { MemberGroup } from '../types';
 
 interface MemberGroupSelectProps {
   id: string;
-  label: string;
+  label?: string;
+  ariaLabel?: string;
   value: string;
   groups: MemberGroup[];
+  allOption?: { value: string; label: string };
   searchPlaceholder: string;
   noMatchesLabel: string;
+  placementMode?: 'inline' | 'popover';
+  popoverAlign?: 'left' | 'right';
+  disabled?: boolean;
   onChange: (code: string) => void;
 }
 
 export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
   id,
   label,
+  ariaLabel,
   value,
   groups,
+  allOption,
   searchPlaceholder,
   noMatchesLabel,
+  placementMode = 'inline',
+  popoverAlign = 'left',
+  disabled = false,
   onChange,
 }) => {
   const [open, setOpen] = useState(false);
@@ -33,15 +43,21 @@ export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
     [groups, value]
   );
 
-  const filteredGroups = useMemo(() => {
+  const isAllSelected = Boolean(allOption && value === allOption.value);
+
+  const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return groups;
-    return groups.filter(
-      (g) =>
-        g.code.toLowerCase().includes(q) ||
-        g.name.toLowerCase().includes(q)
-    );
-  }, [groups, search]);
+    const items: Array<{ code: string; name: string; isAll?: boolean }> = [];
+    if (allOption && (!q || allOption.label.toLowerCase().includes(q) || allOption.value.toLowerCase().includes(q))) {
+      items.push({ code: allOption.value, name: allOption.label, isAll: true });
+    }
+    for (const g of groups) {
+      if (!q || g.code.toLowerCase().includes(q) || g.name.toLowerCase().includes(q)) {
+        items.push({ code: g.code, name: g.name });
+      }
+    }
+    return items;
+  }, [allOption, groups, search]);
 
   useEffect(() => {
     if (!open) return;
@@ -56,7 +72,7 @@ export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
 
   useEffect(() => {
     if (open) {
-      const idx = filteredGroups.findIndex((g) => g.code === value);
+      const idx = filteredItems.findIndex((item) => item.code === value);
       setActiveIndex(idx >= 0 ? idx : 0);
       requestAnimationFrame(() => searchInputRef.current?.focus());
     } else {
@@ -76,6 +92,7 @@ export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
   };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (disabled) return;
     if (!open) {
       if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
         event.preventDefault();
@@ -89,34 +106,47 @@ export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
       setOpen(false);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setActiveIndex((prev) => Math.min(prev + 1, Math.max(filteredGroups.length - 1, 0)));
+      setActiveIndex((prev) => Math.min(prev + 1, Math.max(filteredItems.length - 1, 0)));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setActiveIndex((prev) => Math.max(prev - 1, 0));
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      const target = filteredGroups[activeIndex];
+      const target = filteredItems[activeIndex];
       if (target) handleSelect(target.code);
     }
   };
 
+  const panelClassName =
+    placementMode === 'popover'
+      ? `absolute z-40 mt-1.5 w-full sm:w-[360px] ${popoverAlign === 'right' ? 'sm:right-0' : 'sm:left-0'} rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] shadow-2xl overflow-hidden`
+      : 'mt-1.5 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] shadow-xl overflow-hidden';
+
   return (
     <div ref={containerRef} className="relative">
-      <label htmlFor={id} className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
-        {label}
-      </label>
+      {label && (
+        <label htmlFor={id} className="block text-sm font-semibold text-[var(--kcn-text)] mb-1.5">
+          {label}
+        </label>
+      )}
       <button
         id={id}
         type="button"
+        disabled={disabled}
+        aria-label={ariaLabel || label}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={`${id}-listbox`}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => !disabled && setOpen((prev) => !prev)}
         onKeyDown={handleKeyDown}
-        className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-left text-sm sm:text-[15px] text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40 cursor-pointer"
+        className={`w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-3.5 py-2.5 text-left text-sm sm:text-[15px] text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)] focus-visible:ring-2 focus-visible:ring-[var(--kcn-accent)]/40 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+          placementMode === 'popover' ? 'min-h-[44px] bg-[var(--kcn-surface)]' : ''
+        }`}
       >
         <span className="truncate">
-          {selectedGroup ? (
+          {isAllSelected && allOption ? (
+            <span className="font-medium">{allOption.label}</span>
+          ) : selectedGroup ? (
             <>
               <span className="font-mono font-semibold">{selectedGroup.code}</span>
               <span className="text-[var(--kcn-text-muted)]"> — </span>
@@ -133,7 +163,7 @@ export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
       </button>
 
       {open && (
-        <div className="mt-1.5 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] shadow-xl overflow-hidden">
+        <div className={panelClassName}>
           <div className="flex items-center gap-2 border-b border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-3 py-2">
             <Search className="w-4 h-4 shrink-0 text-[var(--kcn-text-subtle)]" aria-hidden="true" />
             <input
@@ -154,25 +184,25 @@ export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
             ref={listRef}
             id={`${id}-listbox`}
             role="listbox"
-            aria-label={label}
+            aria-label={ariaLabel || label}
             className="max-h-56 overflow-y-auto py-1 divide-y divide-[var(--kcn-border)]/40"
           >
-            {filteredGroups.length === 0 ? (
+            {filteredItems.length === 0 ? (
               <li className="px-3.5 py-3 text-sm text-[var(--kcn-text-muted)] text-center">
                 {noMatchesLabel}
               </li>
             ) : (
-              filteredGroups.map((g, index) => {
-                const isSelected = g.code === value;
+              filteredItems.map((item, index) => {
+                const isSelected = item.code === value;
                 const isActive = index === activeIndex;
                 return (
                   <li
-                    key={g.code}
+                    key={item.code}
                     data-index={index}
                     role="option"
                     aria-selected={isSelected}
                     onMouseEnter={() => setActiveIndex(index)}
-                    onClick={() => handleSelect(g.code)}
+                    onClick={() => handleSelect(item.code)}
                     className={`flex items-start justify-between gap-2 px-3.5 py-2 text-sm cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-[var(--kcn-accent-soft)] text-[var(--kcn-text)] font-semibold'
@@ -182,9 +212,15 @@ export const MemberGroupSelect: React.FC<MemberGroupSelectProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <span className="font-mono font-semibold">{g.code}</span>
-                      <span className="text-[var(--kcn-text-muted)]"> — </span>
-                      <span className="break-words">{g.name}</span>
+                      {item.isAll ? (
+                        <span>{item.name}</span>
+                      ) : (
+                        <>
+                          <span className="font-mono font-semibold">{item.code}</span>
+                          <span className="text-[var(--kcn-text-muted)]"> — </span>
+                          <span className="break-words">{item.name}</span>
+                        </>
+                      )}
                     </div>
                     {isSelected && (
                       <Check className="w-4 h-4 shrink-0 mt-0.5 text-[var(--kcn-accent)]" aria-hidden="true" />

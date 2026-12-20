@@ -46,6 +46,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: [
             '**/jspdf*',
@@ -58,11 +61,11 @@ export default defineConfig(() => {
           runtimeCaching: [
             {
               urlPattern: /\/assets\/.*\.js$/i,
-              handler: 'StaleWhileRevalidate',
+              handler: 'CacheFirst',
               options: {
                 cacheName: 'lazy-app-chunks',
                 expiration: {
-                  maxEntries: 30,
+                  maxEntries: 60,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {

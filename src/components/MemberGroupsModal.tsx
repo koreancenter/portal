@@ -5,6 +5,7 @@ import { apiClient } from '../lib/apiClient';
 import type { GroupMembership, GroupRole, GroupSettings, GroupVisibilityMode, Member, MemberGroup } from '../types';
 import { maskName } from '../utils/privacy';
 import { Button, Input, Modal, Select } from './ui';
+import { MemberGroupSelect } from './MemberGroupSelect';
 
 interface MemberGroupsModalProps {
   t: TranslationDict;
@@ -225,16 +226,15 @@ export const MemberGroupsModal: React.FC<MemberGroupsModalProps> = ({
           )}
           {groups.length > 0 && (
             <div className="space-y-3">
-              <Select
+              <MemberGroupSelect
                 id="managed-group"
                 label={t.members.branchCode}
                 value={selectedCode}
+                groups={groups}
                 disabled={busy}
-                onChange={(e) => setSelectedCode(e.target.value)}
-                options={groups.map((group) => ({
-                  value: group.code,
-                  label: `${group.code} — ${group.name}`,
-                }))}
+                searchPlaceholder={t.members.groupSearchPlaceholder}
+                noMatchesLabel={t.members.groupNoMatches}
+                onChange={setSelectedCode}
               />
               {loading && <p role="status">{t.common.loading}</p>}
               {isAdmin && settings && !loading && (

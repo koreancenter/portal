@@ -3,6 +3,7 @@ import { Save } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import type { Member, MemberGroup, MemberRole, MemberUpdatePayload } from '../types';
 import { Button, Input, Modal, Select } from './ui';
+import { MemberGroupSelect } from './MemberGroupSelect';
 
 interface MemberEditModalProps {
   t: TranslationDict;
@@ -57,13 +58,9 @@ export const MemberEditModal: React.FC<MemberEditModalProps> = ({
     }
   };
 
-  const groupOptions = groups.map((group) => ({
-    value: group.code,
-    label: `${group.code} — ${group.name}`,
-  }));
-  if (!groupOptions.some((option) => option.value === member.branchCode)) {
-    groupOptions.unshift({ value: member.branchCode, label: `${member.branchCode} — ${member.branchName}` });
-  }
+  const groupOptions = groups.some((group) => group.code === member.branchCode)
+    ? groups
+    : [{ code: member.branchCode, name: member.branchName }, ...groups];
 
   return (
     <Modal
@@ -94,13 +91,15 @@ export const MemberEditModal: React.FC<MemberEditModalProps> = ({
           </p>
         )}
         {isAdmin && (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Select
+          <div className="grid grid-cols-1 gap-4">
+            <MemberGroupSelect
               id="member-edit-group"
               label={t.members.branchCode}
-              options={groupOptions}
+              groups={groupOptions}
               value={branchCode}
-              onChange={(event) => setBranchCode(event.target.value)}
+              searchPlaceholder={t.members.groupSearchPlaceholder}
+              noMatchesLabel={t.members.groupNoMatches}
+              onChange={setBranchCode}
             />
             <Select
               id="member-edit-role"
