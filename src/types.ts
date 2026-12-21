@@ -9,7 +9,7 @@ export type ThemeId = 'dark' | 'spring' | 'summer' | 'autumn' | 'winter';
 
 export type MemberRole = 'admin' | 'approver' | 'author' | 'member';
 export type GroupRole = 'group_admin' | 'approver' | 'author' | 'viewer';
-export type GroupVisibilityMode = 'all' | 'own_group' | 'custom';
+export type GroupVisibilityMode = 'all' | 'own_group' | 'custom' | 'selected_groups';
 export type MemberStatus = 'active' | 'suspended' | 'anonymized';
 export type Jurisdiction = 'KR' | 'ID' | 'GLOBAL';
 
@@ -21,6 +21,7 @@ export interface MemberGroup {
 export interface GroupSettings extends MemberGroup {
   visibilityMode: GroupVisibilityMode;
   visibleMemberIds: string[];
+  visibleGroupCodes?: string[];
 }
 
 export interface GroupMembership {

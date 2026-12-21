@@ -23,6 +23,7 @@ function createDb() {
     '0013_group_roles_and_visibility.sql',
     '0014_attachment_ownership.sql',
     '0015_group_scoped_design_library.sql',
+    '0017_group_visible_groups.sql',
     '0016_schedule_events.sql',
   ];
   for (const name of migrationNames) {

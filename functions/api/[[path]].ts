@@ -809,6 +809,11 @@ async function loadVisibleMembers(db: D1Database, user: AuthUser): Promise<Membe
               SELECT 1 FROM group_visible_members v
               WHERE v.group_code = mine.group_code AND v.target_member_id = m.id
             ))
+            OR (g.visibility_mode = 'selected_groups' AND EXISTS (
+              SELECT 1 FROM group_visible_groups vg
+              JOIN group_memberships theirs ON theirs.group_code = vg.target_group_code
+              WHERE vg.group_code = mine.group_code AND theirs.member_id = m.id
+            ))
           )
         ) ORDER BY m.created_at DESC
       `).bind(user.id, user.id).all();
@@ -2430,7 +2435,15 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     if (!group) return json({ error: 'Group not found.' }, 404);
     const selected = await db.prepare('SELECT target_member_id FROM group_visible_members WHERE group_code = ? ORDER BY target_member_id')
       .bind(code).all<{ target_member_id: string }>();
-    return json({ group: { ...group, visibleMemberIds: selected.results.map((row) => row.target_member_id) } });
+    const selectedGroups = await db.prepare('SELECT target_group_code FROM group_visible_groups WHERE group_code = ? ORDER BY target_group_code')
+      .bind(code).all<{ target_group_code: string }>();
+    return json({
+      group: {
+        ...group,
+        visibleMemberIds: selected.results.map((row) => row.target_member_id),
+        visibleGroupCodes: selectedGroups.results.map((row) => row.target_group_code),
+      },
+    });
   }
 
   const groupMembersMatch = /^\/api\/groups\/([^/]+)\/members$/.exec(path);
@@ -2458,7 +2471,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     if (!name || name.length > 40) {
       return json({ error: '그룹명을 1~40자로 입력해 주세요.' }, 400);
     }
-    if (b.visibilityMode !== undefined && !['all', 'own_group', 'custom'].includes(String(b.visibilityMode))) {
+    if (b.visibilityMode !== undefined && !['all', 'own_group', 'custom', 'selected_groups'].includes(String(b.visibilityMode))) {
       return json({ error: 'Invalid group visibility mode.' }, 400);
     }
     if (b.visibleMemberIds !== undefined && (!Array.isArray(b.visibleMemberIds) ||
@@ -2466,6 +2479,25 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       b.visibleMemberIds.some((id) => typeof id !== 'string' || !id.trim()) ||
       new Set(b.visibleMemberIds).size !== b.visibleMemberIds.length)) {
       return json({ error: 'Visible member IDs must be unique non-empty strings (maximum 200).' }, 400);
+    }
+    let normalizedVisibleGroupCodes: string[] | undefined;
+    if (b.visibleGroupCodes !== undefined) {
+      if (
+        !Array.isArray(b.visibleGroupCodes) ||
+        b.visibleGroupCodes.length > 100 ||
+        b.visibleGroupCodes.some((gc) => typeof gc !== 'string' || !gc.trim())
+      ) {
+        return json({ error: 'Visible group codes must be unique non-empty strings (maximum 100).' }, 400);
+      }
+      normalizedVisibleGroupCodes = b.visibleGroupCodes.map((gc) => gc.trim().toUpperCase());
+      if (new Set(normalizedVisibleGroupCodes).size !== normalizedVisibleGroupCodes.length) {
+        return json({ error: 'Visible group codes must be unique non-empty strings (maximum 100).' }, 400);
+      }
+      for (const targetCode of normalizedVisibleGroupCodes) {
+        if (targetCode === code) continue;
+        const targetGroup = await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(targetCode).first();
+        if (!targetGroup) return json({ error: 'One or more visible groups do not exist.' }, 400);
+      }
     }
     if (Array.isArray(b.visibleMemberIds)) {
       for (const id of b.visibleMemberIds) {
@@ -2486,6 +2518,12 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       statements.push(db.prepare('DELETE FROM group_visible_members WHERE group_code = ?').bind(code));
       for (const id of b.visibleMemberIds) {
         statements.push(db.prepare('INSERT INTO group_visible_members (group_code, target_member_id) VALUES (?, ?)').bind(code, id));
+      }
+    }
+    if (normalizedVisibleGroupCodes !== undefined) {
+      statements.push(db.prepare('DELETE FROM group_visible_groups WHERE group_code = ?').bind(code));
+      for (const targetCode of normalizedVisibleGroupCodes) {
+        statements.push(db.prepare('INSERT INTO group_visible_groups (group_code, target_group_code) VALUES (?, ?)').bind(code, targetCode));
       }
     }
     await db.batch(statements);
