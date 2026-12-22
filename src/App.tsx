@@ -3,6 +3,7 @@ import {
   Bell,
   CalendarDays,
   FileText,
+  FolderCog,
   LayoutDashboard,
   Menu,
   Palette,
@@ -41,6 +42,9 @@ const DocumentsView = lazyWithRetry(() =>
 );
 const MembersView = lazyWithRetry(() =>
   import('./components/MembersView').then((m) => ({ default: m.MembersView }))
+);
+const GroupsView = lazyWithRetry(() =>
+  import('./components/GroupsView').then((m) => ({ default: m.GroupsView }))
 );
 const OverviewView = lazyWithRetry(() =>
   import('./components/OverviewView').then((m) => ({ default: m.OverviewView }))
@@ -103,6 +107,7 @@ const VALID_WORKSPACE_TABS: readonly WorkspaceTab[] = [
   'overview',
   'schedule',
   'announcements',
+  'groups',
   'members',
   'documents',
   'design',
@@ -781,6 +786,9 @@ export default function App() {
         )
       );
   const canManageDesign = user.role === 'admin' || designAdminGroups.length > 0;
+  const canManageGroups =
+    user.role === 'admin' ||
+    groupMemberships.some((membership) => membership.groupRole === 'group_admin');
   const designGroupCode = user.role === 'admin'
     ? selectedDesignGroupCode
     : selectedDesignGroupCode ?? designAdminGroups[0]?.code ?? null;
@@ -792,6 +800,9 @@ export default function App() {
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
     { id: 'schedule', label: t.nav.schedule, icon: <CalendarDays className="w-[18px] h-[18px]" /> },
     { id: 'announcements', label: t.announcements.title, icon: <Bell className="w-[18px] h-[18px]" /> },
+    ...(canManageGroups
+      ? [{ id: 'groups' as const, label: t.nav.groups, icon: <FolderCog className="w-[18px] h-[18px]" /> }]
+      : []),
     { id: 'members', label: t.nav.members, icon: <Users className="w-[18px] h-[18px]" /> },
     { id: 'documents', label: t.nav.documents, icon: <FileText className="w-[18px] h-[18px]" /> },
     ...(canCompose
@@ -807,6 +818,7 @@ export default function App() {
 
   const handleSelectTab = (tab: WorkspaceTab) => {
     if (tab === 'design' && !canManageDesign) return;
+    if (tab === 'groups' && !canManageGroups) return;
     if (tab === 'composer') {
       if (!canCompose) return;
       setEditingDoc(null);
@@ -934,6 +946,20 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'groups' && canManageGroups && (
+              <GroupsView
+                t={t}
+                currentUser={user}
+                members={members}
+                groups={groups}
+                groupMemberships={groupMemberships}
+                maskPii={maskPii}
+                onSaveGroup={handleSaveGroup}
+                onDeleteGroup={handleDeleteGroup}
+                onMembershipChange={syncFromServer}
+              />
+            )}
+
             {activeTab === 'members' && (
               <MembersView
                 t={t}
@@ -949,9 +975,6 @@ export default function App() {
                 onResetPassword={handleResetPassword}
                 onAnonymizeMember={handleAnonymizeMember}
                 onExportMemberJson={handleExportMemberJson}
-                onSaveGroup={handleSaveGroup}
-                onDeleteGroup={handleDeleteGroup}
-                onMembershipChange={syncFromServer}
               />
             )}
 

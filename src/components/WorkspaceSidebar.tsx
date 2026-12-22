@@ -4,7 +4,7 @@ import type { TranslationDict } from '../i18n/translations';
 import type { AuthUser, Locale, ThemeId } from '../types';
 import { ThemePalettePicker } from './ThemePalettePicker';
 
-export type WorkspaceTab = 'overview' | 'schedule' | 'announcements' | 'members' | 'documents' | 'design' | 'composer' | 'settings';
+export type WorkspaceTab = 'overview' | 'schedule' | 'announcements' | 'groups' | 'members' | 'documents' | 'design' | 'composer' | 'settings';
 
 export interface WorkspaceNavItem {
   id: WorkspaceTab;

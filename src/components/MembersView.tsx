@@ -4,7 +4,6 @@ import {
   Check,
   Eye,
   EyeOff,
-  FolderCog,
   KeyRound,
   Search,
   ShieldAlert,
@@ -17,7 +16,6 @@ import type { TranslationDict } from '../i18n/translations';
 import type {
   AuthUser,
   GroupMembership,
-  GroupSettings,
   Jurisdiction,
   Member,
   MemberGroup,
@@ -32,7 +30,6 @@ import {
   maskName,
   maskPhone,
 } from '../utils/privacy';
-import { MemberGroupsModal } from './MemberGroupsModal';
 import { MemberEditModal } from './MemberEditModal';
 import { MemberGroupSelect } from './MemberGroupSelect';
 import { Button, PageHeader } from './ui';
@@ -66,9 +63,6 @@ interface MembersViewProps {
   onResetPassword: (memberId: string) => Promise<{ loginId: string; temporaryPassword: string } | null>;
   onAnonymizeMember: (memberId: string) => Promise<void>;
   onExportMemberJson: (member: Member) => void;
-  onSaveGroup: (payload: GroupSettings) => Promise<void>;
-  onDeleteGroup: (code: string) => Promise<void>;
-  onMembershipChange: () => Promise<void>;
 }
 
 export const MembersView: React.FC<MembersViewProps> = ({
@@ -85,14 +79,10 @@ export const MembersView: React.FC<MembersViewProps> = ({
   onResetPassword,
   onAnonymizeMember,
   onExportMemberJson,
-  onSaveGroup,
-  onDeleteGroup,
-  onMembershipChange,
 }) => {
   const [query, setQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showGroupsModal, setShowGroupsModal] = useState(false);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
   const [manageableMemberIds, setManageableMemberIds] = useState<Set<string>>(new Set());
   const [groupMemberLookupFailed, setGroupMemberLookupFailed] = useState(false);
@@ -130,7 +120,6 @@ export const MembersView: React.FC<MembersViewProps> = ({
           ),
     [groups, groupMemberships, isAdmin]
   );
-  const canManageGroups = isAdmin || managedGroups.length > 0;
 
   useEffect(() => {
     if (isAdmin || managedGroups.length === 0) {
@@ -297,17 +286,6 @@ export const MembersView: React.FC<MembersViewProps> = ({
               {maskPii ? <Eye className="w-4 h-4" aria-hidden="true" /> : <EyeOff className="w-4 h-4" aria-hidden="true" />}
               {maskPii ? t.members.unmaskPii : t.members.maskPii}
             </Button>
-            {canManageGroups && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="md"
-                onClick={() => setShowGroupsModal(true)}
-              >
-                <FolderCog className="w-4 h-4" aria-hidden="true" />
-                {t.members.manageGroups}
-              </Button>
-            )}
             {canManageMembers && (
               <Button
                 type="button"
@@ -1040,20 +1018,6 @@ export const MembersView: React.FC<MembersViewProps> = ({
             </form>
           </div>
         </div>
-      )}
-      {/* Member Groups Management Modal */}
-      {showGroupsModal && canManageGroups && (
-        <MemberGroupsModal
-          t={t}
-          groups={managedGroups}
-          members={members}
-          isAdmin={isAdmin}
-          maskPii={maskPii}
-          onSaveGroup={onSaveGroup}
-          onDeleteGroup={onDeleteGroup}
-          onMembershipChange={onMembershipChange}
-          onClose={() => setShowGroupsModal(false)}
-        />
       )}
       {editingMember && (
         <MemberEditModal
