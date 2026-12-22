@@ -2569,6 +2569,104 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ groups });
   }
 
+  const bulkMembershipMatch = /^\/api\/groups\/([^/]+)\/members\/bulk$/.exec(path);
+  if (bulkMembershipMatch && method === 'POST') {
+    const code = decodeURIComponent(bulkMembershipMatch[1]).trim().toUpperCase();
+    if (!isAdmin && groupRoles.get(code) !== 'group_admin') {
+      return json({ error: 'Group administrator privileges required.' }, 403);
+    }
+    const group = await db.prepare('SELECT code FROM member_groups WHERE code = ?').bind(code).first();
+    if (!group) return json({ error: 'Group not found.' }, 404);
+
+    const body = (await request.json().catch(() => ({}))) as {
+      action?: unknown;
+      memberIds?: unknown;
+      groupRole?: unknown;
+    };
+    const action = body.action;
+    if (action !== 'set_role' && action !== 'remove') {
+      return json({ error: 'Invalid bulk membership action.' }, 400);
+    }
+    if (
+      !Array.isArray(body.memberIds) ||
+      body.memberIds.length === 0 ||
+      body.memberIds.length > 200 ||
+      body.memberIds.some((id) => typeof id !== 'string' || !id.trim())
+    ) {
+      return json({ error: 'Member IDs must be 1 to 200 unique non-empty strings.' }, 400);
+    }
+    const memberIds = body.memberIds.map((id) => id.trim());
+    if (new Set(memberIds).size !== memberIds.length) {
+      return json({ error: 'Member IDs must be 1 to 200 unique non-empty strings.' }, 400);
+    }
+
+    let role: GroupRole | undefined;
+    if (action === 'set_role') {
+      if (
+        body.groupRole !== 'group_admin' &&
+        body.groupRole !== 'approver' &&
+        body.groupRole !== 'author' &&
+        body.groupRole !== 'viewer'
+      ) {
+        return json({ error: 'Invalid group role.' }, 400);
+      }
+      if (!isAdmin && body.groupRole === 'group_admin') {
+        return json({ error: 'Only a super administrator can assign group administrators.' }, 403);
+      }
+      role = body.groupRole;
+    }
+
+    // Validate all targets up front so the batch is strictly all-or-nothing.
+    for (const memberId of memberIds) {
+      const member = await db
+        .prepare('SELECT id, role, status FROM members WHERE id = ?')
+        .bind(memberId)
+        .first<{ id: string; role: MemberRole; status: string }>();
+      if (!member || (action === 'set_role' && member.status !== 'active')) {
+        return json({ error: 'One or more active members were not found.' }, 404);
+      }
+      const existing = await db
+        .prepare('SELECT group_role FROM group_memberships WHERE group_code = ? AND member_id = ?')
+        .bind(code, memberId)
+        .first<{ group_role: GroupRole }>();
+      if (!isAdmin && (member.role === 'admin' || existing?.group_role === 'group_admin')) {
+        return json({ error: 'Only a super administrator can manage one or more selected memberships.' }, 403);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const statements = memberIds.map((memberId) =>
+      action === 'remove'
+        ? db.prepare('DELETE FROM group_memberships WHERE group_code = ? AND member_id = ?').bind(code, memberId)
+        : db
+            .prepare(
+              `INSERT INTO group_memberships (group_code, member_id, group_role, created_at)
+               VALUES (?, ?, ?, ?) ON CONFLICT(group_code, member_id) DO UPDATE SET group_role = excluded.group_role`
+            )
+            .bind(code, memberId, role!, now)
+    );
+    await db.batch(statements);
+    await insertAudit(db, {
+      actorLoginId: user.loginId,
+      action: 'group_updated',
+      targetId: code,
+      detail:
+        action === 'remove'
+          ? `Bulk removed ${memberIds.length} member(s) from group ${code}`
+          : `Bulk assigned ${memberIds.length} member(s) in group ${code} to role ${role}`,
+      jurisdiction: 'GLOBAL',
+    });
+
+    const refreshed = await db
+      .prepare(
+        `SELECT member_id AS memberId, group_role AS groupRole, created_at AS createdAt
+         FROM group_memberships WHERE group_code = ? ORDER BY member_id`
+      )
+      .bind(code)
+      .all();
+    return json({ ok: true, updatedCount: memberIds.length, members: refreshed.results });
+  }
+
   const membershipMatch = /^\/api\/groups\/([^/]+)\/members\/([^/]+)$/.exec(path);
   if (membershipMatch && (method === 'PUT' || method === 'DELETE')) {
     const code = decodeURIComponent(membershipMatch[1]).trim().toUpperCase();

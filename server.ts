@@ -27,6 +27,7 @@ import type {
   DocumentTemplate,
   DocumentReviewItem,
   GroupMembership,
+  GroupRole,
   Member,
   MemberGroup,
   MemberRole,
@@ -1182,6 +1183,118 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json({
+      members: store.groupMemberships
+        .filter((membership) => membership.groupCode === code)
+        .map(({ memberId, groupRole, createdAt }) => ({ memberId, groupRole, createdAt })),
+    });
+  });
+
+  app.post('/api/groups/:code/members/bulk', requireAuth(store), (req: AuthedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const isAdmin = req.authUser!.role === 'admin';
+    const isGroupAdmin = store.groupMemberships.some(
+      (membership) =>
+        membership.groupCode === code &&
+        membership.memberId === req.authUser!.id &&
+        membership.groupRole === 'group_admin'
+    );
+    if (!isAdmin && !isGroupAdmin) {
+      res.status(403).json({ error: 'Group administrator privileges required.' });
+      return;
+    }
+    if (!store.groups.some((group) => group.code === code)) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+
+    const action: unknown = req.body?.action;
+    if (action !== 'set_role' && action !== 'remove') {
+      res.status(400).json({ error: 'Invalid bulk membership action.' });
+      return;
+    }
+    const rawIds: unknown = req.body?.memberIds;
+    if (
+      !Array.isArray(rawIds) ||
+      rawIds.length === 0 ||
+      rawIds.length > 200 ||
+      rawIds.some((id) => typeof id !== 'string' || !id.trim())
+    ) {
+      res.status(400).json({ error: 'Member IDs must be 1 to 200 unique non-empty strings.' });
+      return;
+    }
+    const memberIds = rawIds.map((id) => id.trim());
+    if (new Set(memberIds).size !== memberIds.length) {
+      res.status(400).json({ error: 'Member IDs must be 1 to 200 unique non-empty strings.' });
+      return;
+    }
+
+    let role: GroupRole | undefined;
+    if (action === 'set_role') {
+      const requestedRole: unknown = req.body?.groupRole;
+      if (
+        requestedRole !== 'group_admin' &&
+        requestedRole !== 'approver' &&
+        requestedRole !== 'author' &&
+        requestedRole !== 'viewer'
+      ) {
+        res.status(400).json({ error: 'Invalid group role.' });
+        return;
+      }
+      if (!isAdmin && requestedRole === 'group_admin') {
+        res.status(403).json({ error: 'Only a super administrator can assign group administrators.' });
+        return;
+      }
+      role = requestedRole;
+    }
+
+    for (const memberId of memberIds) {
+      const member = store.members.find((candidate) => candidate.id === memberId);
+      if (!member || (action === 'set_role' && member.status !== 'active')) {
+        res.status(404).json({ error: 'One or more active members were not found.' });
+        return;
+      }
+      const existing = store.groupMemberships.find(
+        (membership) => membership.groupCode === code && membership.memberId === memberId
+      );
+      if (!isAdmin && (member.role === 'admin' || existing?.groupRole === 'group_admin')) {
+        res.status(403).json({ error: 'Only a super administrator can manage one or more selected memberships.' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    if (action === 'remove') {
+      const removeSet = new Set(memberIds);
+      store.groupMemberships = store.groupMemberships.filter(
+        (membership) => membership.groupCode !== code || !removeSet.has(membership.memberId)
+      );
+    } else {
+      for (const memberId of memberIds) {
+        const existing = store.groupMemberships.find(
+          (membership) => membership.groupCode === code && membership.memberId === memberId
+        );
+        if (existing) {
+          existing.groupRole = role!;
+        } else {
+          store.groupMemberships.push({ groupCode: code, memberId, groupRole: role!, createdAt: now });
+        }
+      }
+    }
+
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'group_updated',
+      targetId: code,
+      detail:
+        action === 'remove'
+          ? `Bulk removed ${memberIds.length} member(s) from group ${code}`
+          : `Bulk assigned ${memberIds.length} member(s) in group ${code} to role ${role}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({
+      ok: true,
+      updatedCount: memberIds.length,
       members: store.groupMemberships
         .filter((membership) => membership.groupCode === code)
         .map(({ memberId, groupRole, createdAt }) => ({ memberId, groupRole, createdAt })),

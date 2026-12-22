@@ -216,6 +216,21 @@ export const apiClient = {
       { method: 'DELETE' }
     );
   },
+  bulkUpdateGroupMemberships(
+    code: string,
+    payload:
+      | { action: 'set_role'; memberIds: string[]; groupRole: GroupRole }
+      | { action: 'remove'; memberIds: string[] }
+  ) {
+    return apiFetch<{
+      ok: boolean;
+      updatedCount: number;
+      members: Omit<GroupMembership, 'groupCode'>[];
+    }>(`/api/groups/${encodeURIComponent(code)}/members/bulk`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
   saveGroup(payload: GroupSettings) {
     return apiFetch<{ groups: MemberGroup[]; group: MemberGroup }>('/api/groups', {
       method: 'POST',

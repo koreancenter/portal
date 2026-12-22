@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Search, Trash2, Users } from 'lucide-react';
+import { Plus, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import { apiClient } from '../lib/apiClient';
 import type {
@@ -13,15 +13,19 @@ import type {
 } from '../types';
 import {
   GROUP_ROLES,
+  MAX_BULK_GROUP_MEMBERS,
   canDeleteGroup,
   filterGroupsByQuery,
   matchesQuery,
   sortMembershipsByRole,
   summarizeMemberships,
+  toggleIdSelection,
+  toggleSelectAllIds,
   type GroupMemberEntry,
   type GroupSummary,
 } from '../utils/groupSummary';
 import { maskName } from '../utils/privacy';
+import { AddGroupMembersModal } from './AddGroupMembersModal';
 import { GroupVisibilityFields } from './GroupVisibilityFields';
 import { Badge, Button, Input, PageHeader, Select } from './ui';
 
@@ -38,6 +42,7 @@ interface GroupsViewProps {
 }
 
 type DetailTab = 'members' | 'settings';
+type RoleFilter = 'all' | GroupRole;
 
 export const GroupsView: React.FC<GroupsViewProps> = ({
   t,
@@ -71,10 +76,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
   const [settings, setSettings] = useState<GroupSettings | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [showAddMembersModal, setShowAddMembersModal] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [memberQuery, setMemberQuery] = useState('');
-  const [memberId, setMemberId] = useState('');
-  const [newRole, setNewRole] = useState<GroupRole>('viewer');
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
+  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
+  const [bulkRole, setBulkRole] = useState<GroupRole>('viewer');
+  const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
   const [newMode, setNewMode] = useState<GroupVisibilityMode>('own_group');
@@ -122,8 +130,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
   // Load editable settings (super administrators only) for the selected group.
   useEffect(() => {
     setConfirmDelete(false);
+    setConfirmBulkRemove(false);
     setMemberQuery('');
-    setMemberId('');
+    setRoleFilter('all');
+    setSelectedMemberIds([]);
     if (!selectedCode || !isAdmin) {
       setSettings(null);
       return;
@@ -171,15 +181,27 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
     const member = memberById.get(id);
     return member ? memberName(member) : id;
   };
+  const isEntryLocked = (entry: GroupMemberEntry) => {
+    const member = memberById.get(entry.memberId);
+    return !isAdmin && (entry.groupRole === 'group_admin' || !member || member.role === 'admin');
+  };
 
   const visibleGroups = filterGroupsByQuery(managedGroups, query);
   const selectedGroup = managedGroups.find((group) => group.code === selectedCode);
   const selectedEntries = entriesByGroup[selectedCode] ?? [];
   const selectedSummary = summaries[selectedCode];
   const rosterRows = sortMembershipsByRole(selectedEntries, nameOf).filter((entry) => {
+    if (roleFilter !== 'all' && entry.groupRole !== roleFilter) return false;
     const member = memberById.get(entry.memberId);
     return matchesQuery(memberQuery, member?.fullName, member?.loginId, member?.organization);
   });
+  const selectableVisibleIds = rosterRows
+    .filter((entry) => !isEntryLocked(entry))
+    .map((entry) => entry.memberId);
+  const selectedIdSet = new Set(selectedMemberIds);
+  const allVisibleSelected =
+    selectableVisibleIds.length > 0 && selectableVisibleIds.every((id) => selectedIdSet.has(id));
+
   const availableMembers = members.filter(
     (member) =>
       member.status === 'active' &&
@@ -235,9 +257,62 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
       if (role) await apiClient.setGroupMembership(selectedCode, id, role);
       else await apiClient.removeGroupMembership(selectedCode, id);
       await refreshGroupEntries(selectedCode);
-      setMemberId('');
+      setSelectedMemberIds((prev) => prev.filter((item) => item !== id));
       await onMembershipChange();
     }, t.members.groupMembershipError);
+
+  const handleBulkAddMembers = (memberIds: string[], role: GroupRole) =>
+    run(async () => {
+      const res = await apiClient.bulkUpdateGroupMemberships(selectedCode, {
+        action: 'set_role',
+        memberIds,
+        groupRole: role,
+      });
+      setEntriesByGroup((prev) => ({ ...prev, [selectedCode]: res.members }));
+      setNotice(
+        t.members.groupBulkAddedNotice
+          .replace('{count}', String(res.updatedCount))
+          .replace('{role}', roleLabel(role))
+      );
+      await onMembershipChange();
+    }, t.members.groupMembershipError);
+
+  const handleBulkApplyRole = () => {
+    if (selectedMemberIds.length === 0) return;
+    void run(async () => {
+      const res = await apiClient.bulkUpdateGroupMemberships(selectedCode, {
+        action: 'set_role',
+        memberIds: selectedMemberIds,
+        groupRole: bulkRole,
+      });
+      setEntriesByGroup((prev) => ({ ...prev, [selectedCode]: res.members }));
+      setSelectedMemberIds([]);
+      setConfirmBulkRemove(false);
+      setNotice(
+        t.members.groupBulkRoleUpdatedNotice
+          .replace('{count}', String(res.updatedCount))
+          .replace('{role}', roleLabel(bulkRole))
+      );
+      await onMembershipChange();
+    }, t.members.groupMembershipError);
+  };
+
+  const handleBulkRemove = () => {
+    if (selectedMemberIds.length === 0) return;
+    void run(async () => {
+      const res = await apiClient.bulkUpdateGroupMemberships(selectedCode, {
+        action: 'remove',
+        memberIds: selectedMemberIds,
+      });
+      setEntriesByGroup((prev) => ({ ...prev, [selectedCode]: res.members }));
+      setSelectedMemberIds([]);
+      setConfirmBulkRemove(false);
+      setNotice(
+        t.members.groupBulkRemovedNotice.replace('{count}', String(res.updatedCount))
+      );
+      await onMembershipChange();
+    }, t.members.groupMembershipError);
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -449,8 +524,11 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                     {t.members.groupTotalMembers}: {selectedSummary?.memberCount ?? 0}
                   </Badge>
                   {GROUP_ROLES.map((role) => (
-                    <Badge key={role} variant="default"
-                      className={selectedSummary?.roleCounts[role] ? '' : 'opacity-50'}>
+                    <Badge
+                      key={role}
+                      variant="default"
+                      className={selectedSummary?.roleCounts[role] ? '' : 'opacity-50'}
+                    >
                       {roleLabel(role)} {selectedSummary?.roleCounts[role] ?? 0}
                     </Badge>
                   ))}
@@ -479,97 +557,229 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
 
               {tab === 'members' && (
                 <div className="space-y-3">
-                  {selectedEntries.length > 5 && (
-                    <input
-                      type="text"
-                      value={memberQuery}
-                      onChange={(e) => setMemberQuery(e.target.value)}
-                      placeholder={t.members.groupMemberSearchPlaceholder}
-                      aria-label={t.members.groupMemberSearchPlaceholder}
-                      className="w-full rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-2.5 py-2 text-sm text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)]"
+                  {/* Always-visible roster search, role filter, and Add Members modal trigger */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative min-w-[180px] flex-1">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--kcn-text-subtle)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={memberQuery}
+                        onChange={(e) => setMemberQuery(e.target.value)}
+                        placeholder={t.members.groupMemberSearchPlaceholder}
+                        aria-label={t.members.groupMemberSearchPlaceholder}
+                        className="w-full rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] py-2 pl-8 pr-2.5 text-sm text-[var(--kcn-text)] placeholder:text-[var(--kcn-text-subtle)] focus:outline-none focus:border-[var(--kcn-accent)]"
+                      />
+                    </div>
+                    <Select
+                      aria-label={t.members.groupRoleFilterLabel}
+                      value={roleFilter}
+                      onChange={(e) => setRoleFilter(e.target.value as RoleFilter)}
+                      className="!w-auto"
+                      options={[
+                        { value: 'all', label: t.members.groupRoleFilterAll },
+                        ...GROUP_ROLES.map((role) => ({ value: role, label: roleLabel(role) })),
+                      ]}
                     />
-                  )}
-                  {selectedEntries.length === 0 ? (
-                    <p className="py-3 text-sm text-[var(--kcn-text-muted)]">{t.members.groupNoMembers}</p>
-                  ) : (
-                    <ul className="divide-y divide-[var(--kcn-border)]">
-                      {rosterRows.map((entry) => {
-                        const member = memberById.get(entry.memberId);
-                        const locked =
-                          !isAdmin && (entry.groupRole === 'group_admin' || !member || member.role === 'admin');
-                        return (
-                          <li key={entry.memberId} className="flex flex-wrap items-center gap-2 py-2">
-                            <span className="min-w-0 flex-1 text-sm">
-                              <span className="font-medium">{nameOf(entry.memberId)}</span>
-                              {member && (
-                                <span className="text-[var(--kcn-text-muted)]">
-                                  {' '}({member.loginId}){member.organization ? ` · ${member.organization}` : ''}
-                                </span>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="md"
+                      disabled={busy}
+                      onClick={() => setShowAddMembersModal(true)}
+                    >
+                      <UserPlus className="h-4 w-4" aria-hidden="true" />
+                      {t.members.groupAddMembersBtn}
+                    </Button>
+                  </div>
+
+                  {/* Contextual Bulk Action Bar */}
+                  {selectedMemberIds.length > 0 && (
+                    <div
+                      role="region"
+                      aria-label={t.members.groupBulkActionsLabel}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--kcn-accent)] bg-[var(--kcn-accent-soft)] px-3 py-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Badge variant="accent">
+                          {t.members.groupSelectedCount.replace('{count}', String(selectedMemberIds.length))}
+                        </Badge>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setSelectedMemberIds([]);
+                            setConfirmBulkRemove(false);
+                          }}
+                          className="text-xs font-medium text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] underline cursor-pointer"
+                        >
+                          {t.members.groupClearSelection}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Select
+                          aria-label={t.members.groupBulkRoleSelectLabel}
+                          value={bulkRole}
+                          disabled={busy}
+                          onChange={(e) => setBulkRole(e.target.value as GroupRole)}
+                          className="!w-auto"
+                          options={availableRoles.map((role) => ({ value: role, label: roleLabel(role) }))}
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy}
+                          onClick={handleBulkApplyRole}
+                        >
+                          {t.members.groupBulkApplyRoleBtn}
+                        </Button>
+
+                        {!confirmBulkRemove ? (
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => setConfirmBulkRemove(true)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            {t.members.groupBulkRemoveBtn}
+                          </Button>
+                        ) : (
+                          <span className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[var(--kcn-danger)] bg-[var(--kcn-surface)] px-2 py-1 text-xs">
+                            <span>
+                              {t.members.groupBulkRemoveConfirm.replace(
+                                '{count}',
+                                String(selectedMemberIds.length)
                               )}
                             </span>
-                            <Select
-                              aria-label={`${t.members.role} ${nameOf(entry.memberId)}`}
-                              value={entry.groupRole}
-                              disabled={busy || locked}
-                              onChange={(e) => void changeMembership(entry.memberId, e.target.value as GroupRole)}
-                              className="!w-auto"
-                              options={[
-                                ...(entry.groupRole === 'group_admin' && !isAdmin
-                                  ? [{ value: 'group_admin', label: roleLabel('group_admin') }]
-                                  : []),
-                                ...availableRoles.map((role) => ({ value: role, label: roleLabel(role) })),
-                              ]}
-                            />
+                            <Button
+                              type="button"
+                              variant="danger"
+                              size="sm"
+                              disabled={busy}
+                              onClick={handleBulkRemove}
+                            >
+                              {t.members.groupBulkRemoveConfirmBtn}
+                            </Button>
                             <Button
                               type="button"
                               variant="secondary"
                               size="sm"
-                              disabled={busy || locked}
-                              aria-label={`${t.members.groupRemoveMember} ${nameOf(entry.memberId)}`}
-                              onClick={() => void changeMembership(entry.memberId, null)}
+                              disabled={busy}
+                              onClick={() => setConfirmBulkRemove(false)}
                             >
-                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              {t.common.cancel}
                             </Button>
-                          </li>
-                        );
-                      })}
-                      {rosterRows.length === 0 && (
-                        <li className="py-3 text-center text-sm text-[var(--kcn-text-muted)]">
-                          {t.members.groupNoMatches}
-                        </li>
-                      )}
-                    </ul>
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   )}
 
-                  <div className="flex flex-wrap gap-2 border-t border-[var(--kcn-border)] pt-3">
-                    <Select
-                      aria-label={t.members.groupSelectMember}
-                      value={memberId}
-                      onChange={(e) => setMemberId(e.target.value)}
-                      className="!w-auto flex-1"
-                      options={[
-                        { value: '', label: t.members.groupSelectMember },
-                        ...availableMembers.map((member) => ({
-                          value: member.id,
-                          label: `${memberName(member)} (${member.loginId})`,
-                        })),
-                      ]}
-                    />
-                    <Select
-                      aria-label={t.members.role}
-                      value={newRole}
-                      onChange={(e) => setNewRole(e.target.value as GroupRole)}
-                      className="!w-auto"
-                      options={availableRoles.map((role) => ({ value: role, label: roleLabel(role) }))}
-                    />
-                    <Button
-                      type="button"
-                      disabled={busy || !memberId}
-                      onClick={() => void changeMembership(memberId, newRole)}
-                    >
-                      {t.members.groupAddMember}
-                    </Button>
-                  </div>
+                  {selectedEntries.length === 0 ? (
+                    <p className="py-3 text-sm text-[var(--kcn-text-muted)]">{t.members.groupNoMembers}</p>
+                  ) : (
+                    <div className="rounded-lg border border-[var(--kcn-border)]">
+                      <div className="flex items-center justify-between border-b border-[var(--kcn-border)] bg-[var(--kcn-surface-alt)] px-3 py-2 text-xs text-[var(--kcn-text-muted)]">
+                        <label className="inline-flex items-center gap-2 font-medium text-[var(--kcn-text)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={allVisibleSelected}
+                            disabled={busy || selectableVisibleIds.length === 0}
+                            onChange={() => {
+                              setConfirmBulkRemove(false);
+                              setSelectedMemberIds((prev) =>
+                                toggleSelectAllIds(prev, selectableVisibleIds, MAX_BULK_GROUP_MEMBERS)
+                              );
+                            }}
+                            className="accent-[var(--kcn-accent)]"
+                          />
+                          <span>{t.members.groupSelectAllVisible}</span>
+                        </label>
+                        <span className="font-mono tabular-nums">
+                          {rosterRows.length} / {selectedEntries.length}
+                        </span>
+                      </div>
+
+                      <ul className="divide-y divide-[var(--kcn-border)]">
+                        {rosterRows.map((entry) => {
+                          const member = memberById.get(entry.memberId);
+                          const locked = isEntryLocked(entry);
+                          const checked = selectedIdSet.has(entry.memberId);
+                          return (
+                            <li
+                              key={entry.memberId}
+                              className={`flex flex-wrap items-center gap-2 px-3 py-2 ${
+                                checked ? 'bg-[var(--kcn-accent-soft)]/50' : ''
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                aria-label={`${t.members.groupSelectMember} ${nameOf(entry.memberId)}`}
+                                checked={checked}
+                                disabled={
+                                  busy ||
+                                  locked ||
+                                  (!checked && selectedMemberIds.length >= MAX_BULK_GROUP_MEMBERS)
+                                }
+                                onChange={() => {
+                                  setConfirmBulkRemove(false);
+                                  setSelectedMemberIds((prev) =>
+                                    toggleIdSelection(prev, entry.memberId, MAX_BULK_GROUP_MEMBERS)
+                                  );
+                                }}
+                                className="accent-[var(--kcn-accent)] shrink-0"
+                              />
+                              <span className="min-w-0 flex-1 text-sm">
+                                <span className="font-medium">{nameOf(entry.memberId)}</span>
+                                {member && (
+                                  <span className="text-[var(--kcn-text-muted)]">
+                                    {' '}({member.loginId})
+                                    {member.organization ? ` · ${member.organization}` : ''}
+                                  </span>
+                                )}
+                              </span>
+                              <Select
+                                aria-label={`${t.members.role} ${nameOf(entry.memberId)}`}
+                                value={entry.groupRole}
+                                disabled={busy || locked}
+                                onChange={(e) =>
+                                  void changeMembership(entry.memberId, e.target.value as GroupRole)
+                                }
+                                className="!w-auto"
+                                options={[
+                                  ...(entry.groupRole === 'group_admin' && !isAdmin
+                                    ? [{ value: 'group_admin', label: roleLabel('group_admin') }]
+                                    : []),
+                                  ...availableRoles.map((role) => ({ value: role, label: roleLabel(role) })),
+                                ]}
+                              />
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={busy || locked}
+                                aria-label={`${t.members.groupRemoveMember} ${nameOf(entry.memberId)}`}
+                                onClick={() => void changeMembership(entry.memberId, null)}
+                              >
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              </Button>
+                            </li>
+                          );
+                        })}
+                        {rosterRows.length === 0 && (
+                          <li className="py-4 text-center text-sm text-[var(--kcn-text-muted)]">
+                            {t.members.groupNoMatches}
+                          </li>
+                        )}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -639,6 +849,21 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
             </section>
           )}
         </div>
+      )}
+
+      {showAddMembersModal && selectedGroup && (
+        <AddGroupMembersModal
+          t={t}
+          group={selectedGroup}
+          availableMembers={availableMembers}
+          groups={groups}
+          availableRoles={availableRoles}
+          roleLabel={roleLabel}
+          maskPii={maskPii}
+          busy={busy}
+          onSubmit={handleBulkAddMembers}
+          onClose={() => setShowAddMembersModal(false)}
+        />
       )}
     </div>
   );

@@ -6,6 +6,8 @@ import {
   matchesQuery,
   sortMembershipsByRole,
   summarizeMemberships,
+  toggleIdSelection,
+  toggleSelectAllIds,
 } from './groupSummary';
 
 const entries = [
@@ -50,4 +52,16 @@ test('canDeleteGroup blocks groups with members and the last remaining group', (
   assert.equal(canDeleteGroup(summarizeMemberships([]), 3), true);
   assert.equal(canDeleteGroup(summarizeMemberships(entries), 3), false);
   assert.equal(canDeleteGroup(summarizeMemberships([]), 1), false);
+});
+
+test('toggleIdSelection adds, removes, and enforces max cap', () => {
+  assert.deepEqual(toggleIdSelection([], 'm1'), ['m1']);
+  assert.deepEqual(toggleIdSelection(['m1', 'm2'], 'm1'), ['m2']);
+  assert.deepEqual(toggleIdSelection(['m1', 'm2'], 'm3', 2), ['m1', 'm2']);
+});
+
+test('toggleSelectAllIds toggles visible subset while preserving hidden selections and cap', () => {
+  assert.deepEqual(toggleSelectAllIds(['hidden'], ['v1', 'v2']), ['hidden', 'v1', 'v2']);
+  assert.deepEqual(toggleSelectAllIds(['hidden', 'v1', 'v2'], ['v1', 'v2']), ['hidden']);
+  assert.deepEqual(toggleSelectAllIds(['hidden'], ['v1', 'v2', 'v3'], 2), ['hidden', 'v1']);
 });

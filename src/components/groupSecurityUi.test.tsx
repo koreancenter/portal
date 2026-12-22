@@ -44,7 +44,10 @@ test('group creation controls are restricted to super administrators and localiz
     const manager = renderToStaticMarkup(<GroupsView {...props} currentUser={user} />);
     assert.ok(admin.includes(t.members.groupsPageTitle));
     assert.ok(admin.includes(t.members.addGroupBtn));
+    assert.ok(admin.includes(t.members.groupAddMembersBtn));
+    assert.ok(admin.includes(t.members.groupRoleFilterAll));
     assert.ok(manager.includes('HQ'));
+    assert.ok(manager.includes(t.members.groupAddMembersBtn));
     assert.ok(!manager.includes(t.members.addGroupBtn));
     assert.ok(!manager.includes(t.members.groupSettingsHeading));
   }
