@@ -64,8 +64,8 @@ export const GroupVisibilityFields: React.FC<GroupVisibilityFieldsProps> = ({
         ]}
       />
       {mode === 'custom' && (
-        <fieldset className="rounded-lg border border-[var(--kcn-border)] p-2 space-y-2">
-          <legend className="text-xs font-semibold">{t.members.groupVisibleMembers}</legend>
+        <fieldset className="rounded-lg border border-[var(--kcn-border)] px-4 pb-3 pt-2 space-y-2.5">
+          <legend className="px-1.5 text-xs font-semibold">{t.members.groupVisibleMembers}</legend>
           <input
             type="text"
             value={memberQuery}
@@ -74,11 +74,15 @@ export const GroupVisibilityFields: React.FC<GroupVisibilityFieldsProps> = ({
             aria-label={t.members.groupMemberSearchPlaceholder}
             className={searchInputClass}
           />
-          <div className="max-h-40 overflow-y-auto space-y-0.5">
+          <div className="max-h-40 overflow-y-auto px-1 space-y-0.5">
             {filteredMembers.map((member) => (
-              <label key={member.id} className="flex items-center gap-2 py-1 text-sm">
+              <label
+                key={member.id}
+                className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm cursor-pointer hover:bg-[var(--kcn-surface-alt)] transition-colors"
+              >
                 <input
                   type="checkbox"
+                  className="accent-[var(--kcn-accent)] shrink-0"
                   checked={selected.includes(member.id)}
                   disabled={!selected.includes(member.id) && selected.length >= 200}
                   onChange={(e) =>
@@ -95,12 +99,12 @@ export const GroupVisibilityFields: React.FC<GroupVisibilityFieldsProps> = ({
               </label>
             ))}
           </div>
-          <p className="text-xs text-[var(--kcn-text-muted)]">{t.members.groupVisibleLimit}</p>
+          <p className="text-xs text-[var(--kcn-text-muted)] px-1">{t.members.groupVisibleLimit}</p>
         </fieldset>
       )}
       {mode === 'selected_groups' && (
-        <fieldset className="rounded-lg border border-[var(--kcn-border)] p-2 space-y-2">
-          <legend className="text-xs font-semibold">{t.members.groupVisibleGroups}</legend>
+        <fieldset className="rounded-lg border border-[var(--kcn-border)] px-4 pb-3 pt-2 space-y-2.5">
+          <legend className="px-1.5 text-xs font-semibold">{t.members.groupVisibleGroups}</legend>
           <input
             type="text"
             value={groupQuery}
@@ -109,17 +113,20 @@ export const GroupVisibilityFields: React.FC<GroupVisibilityFieldsProps> = ({
             aria-label={t.members.groupSearchPlaceholder}
             className={searchInputClass}
           />
-          <div className="max-h-40 overflow-y-auto space-y-0.5">
+          <div className="max-h-40 overflow-y-auto px-1 space-y-0.5">
             {filteredGroups.length === 0 ? (
               <p className="py-2 text-center text-xs text-[var(--kcn-text-muted)]">
                 {t.members.groupNoMatches}
               </p>
             ) : (
               filteredGroups.map((group) => (
-                <label key={group.code} className="flex items-start gap-2 py-1 text-sm cursor-pointer">
+                <label
+                  key={group.code}
+                  className="flex items-start gap-2.5 rounded-md px-2 py-1.5 text-sm cursor-pointer hover:bg-[var(--kcn-surface-alt)] transition-colors"
+                >
                   <input
                     type="checkbox"
-                    className="mt-1 accent-[var(--kcn-accent)]"
+                    className="mt-1 accent-[var(--kcn-accent)] shrink-0"
                     checked={selectedGroupCodes.includes(group.code)}
                     disabled={!selectedGroupCodes.includes(group.code) && selectedGroupCodes.length >= 100}
                     onChange={(e) =>
@@ -139,7 +146,7 @@ export const GroupVisibilityFields: React.FC<GroupVisibilityFieldsProps> = ({
               ))
             )}
           </div>
-          <p className="text-xs text-[var(--kcn-text-muted)]">{t.members.groupVisibleGroupsLimit}</p>
+          <p className="text-xs text-[var(--kcn-text-muted)] px-1">{t.members.groupVisibleGroupsLimit}</p>
         </fieldset>
       )}
     </div>
