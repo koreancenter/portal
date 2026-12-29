@@ -84,16 +84,16 @@
   - 탭/서브뷰: `출납 장부` | `결산 리포트(주간/월간/분기/연간)` | `계좌/현금 관리`.
 
 ### 3.4 구현 체크리스트
-- [ ] `src/types.ts`에 재정 도메인 타입 추가 (`CurrencyCode`, `FinanceAccountType`, `FinanceAccount`, `FinanceTransaction`, `FinanceSettlementPeriod`, `FinanceSettlementReport`)
-- [ ] `src/utils/finance.ts` + 단위 테스트 (통화 포맷팅, 누적 잔액 계산, 주간/월간/분기/연간 결산 집계, CSV 생성)
-- [ ] D1 마이그레이션 `migrations/0018_finance_ledger.sql` 작성 및 적용
-- [ ] 백엔드 API 구현 (`functions/api/[[path]].ts`, `server.ts`, `src/lib/apiClient.ts`)
+- [x] `src/types.ts`에 재정 도메인 타입 추가 (`CurrencyCode`, `FinanceAccountType`, `FinanceAccount`, `FinanceTransaction`, `FinanceSettlementPeriod`, `FinanceSettlementReport`)
+- [x] `src/utils/finance.ts` + 단위 테스트 (통화 포맷팅, 누적 잔액 계산, 주간/월간/분기/연간 결산 집계, CSV 생성)
+- [x] D1 마이그레이션 `migrations/0018_finance_ledger.sql` 작성 및 적용
+- [x] 백엔드 API 구현 (`functions/api/[[path]].ts`, `server.ts`, `src/lib/apiClient.ts`)
   - `GET / POST / PATCH / DELETE /api/finance/accounts`
   - `GET / POST / PATCH / DELETE /api/finance/transactions`
-  - `GET /api/finance/settlement?period=weekly|monthly|quarterly|annual&currency=...`
-- [ ] IndexedDB 로컬 캐시(`src/lib/localDb.ts`) 연동
-- [ ] `FinanceView` 및 거래 등록/수정 모달, 결산 리포트 인쇄 뷰 구현
-- [ ] `ko` / `en` / `id` 다국어 사전 업데이트 및 테스트(`npm test`, `npm run lint`)
+  - `GET /api/finance/ledger` (클라이언트/리포트 결산 데이터 제공)
+- [x] IndexedDB 로컬 캐시(`src/lib/localDb.ts`) 연동
+- [x] `FinanceView` 및 거래 등록/수정 모달, 결산 리포트 인쇄 뷰 구현 (`[공문 작성기]` 하단 `[재정 관리]` 메뉴 배치)
+- [x] `ko` / `en` / `id` 다국어 사전 업데이트 및 테스트(`npm test`, `npm run lint`)
 
 ---
 

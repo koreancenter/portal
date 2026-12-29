@@ -1,6 +1,8 @@
 import type {
   DesignLibrary,
   DocumentTemplate,
+  FinanceAccount,
+  FinanceTransaction,
   Locale,
   Member,
   MemberGroup,
@@ -12,7 +14,7 @@ import type {
 import type { ComposerAutosaveDraft } from '../utils/autosave';
 
 const DB_NAME = 'kcn_portal_local_v2';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 let activeUserId: string | null = null;
 
 interface CachedScheduleEvent {
@@ -67,6 +69,12 @@ function openDb(preferences = false): Promise<IDBDatabase | null> {
       }
       if (!db.objectStoreNames.contains('designLibrary')) {
         db.createObjectStore('designLibrary', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('financeAccounts')) {
+        db.createObjectStore('financeAccounts', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('financeTransactions')) {
+        db.createObjectStore('financeTransactions', { keyPath: 'id' });
       }
       if (!preferences) {
         if (!db.objectStoreNames.contains('schedule_events')) {
@@ -296,6 +304,18 @@ export const localDb = {
   },
   async saveDesignLibrary(library: DesignLibrary): Promise<void> {
     await putOne('designLibrary', { id: 'library', library });
+  },
+  async getFinanceAccounts(): Promise<FinanceAccount[]> {
+    return getAllFromStore<FinanceAccount>('financeAccounts');
+  },
+  async saveFinanceAccounts(accounts: FinanceAccount[]): Promise<void> {
+    await replaceStore('financeAccounts', accounts);
+  },
+  async getFinanceTransactions(): Promise<FinanceTransaction[]> {
+    return getAllFromStore<FinanceTransaction>('financeTransactions');
+  },
+  async saveFinanceTransactions(transactions: FinanceTransaction[]): Promise<void> {
+    await replaceStore('financeTransactions', transactions);
   },
   async getScheduleEvents(rangeKey: string): Promise<ScheduleEvent[] | null> {
     const db = await openDb();

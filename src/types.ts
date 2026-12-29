@@ -135,6 +135,101 @@ export interface ScheduleEventInput {
 
 export type ScheduleEventUpdateInput = Partial<ScheduleEventInput>;
 
+export type CurrencyCode = 'USD' | 'KRW' | 'IDR';
+export type FinanceAccountType = 'bank' | 'cash';
+export type FinanceSettlementPeriod = 'weekly' | 'monthly' | 'quarterly' | 'annual';
+
+export interface FinanceAccount {
+  id: string;
+  groupCode: string | null;
+  name: string;
+  accountType: FinanceAccountType;
+  currency: CurrencyCode;
+  openingBalance: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinanceAccountInput {
+  groupCode?: string | null;
+  name: string;
+  accountType: FinanceAccountType;
+  currency: CurrencyCode;
+  openingBalance?: number;
+  isActive?: boolean;
+}
+
+export type FinanceAccountUpdateInput = Partial<FinanceAccountInput>;
+
+export interface FinanceTransaction {
+  id: string;
+  groupCode: string | null;
+  accountId: string;
+  transactionDate: string; // YYYY-MM-DD
+  category: string;
+  description: string;
+  incomeAmount: number;
+  expenseAmount: number;
+  currency: CurrencyCode;
+  referenceInvoiceId?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinanceTransactionInput {
+  groupCode?: string | null;
+  accountId: string;
+  transactionDate: string;
+  category: string;
+  description: string;
+  incomeAmount: number;
+  expenseAmount: number;
+  referenceInvoiceId?: string | null;
+}
+
+export type FinanceTransactionUpdateInput = Partial<FinanceTransactionInput>;
+
+export interface FinanceLedgerRow extends FinanceTransaction {
+  accountName: string;
+  accountType: FinanceAccountType;
+  netAmount: number;
+  runningBalance: number;
+}
+
+export interface FinanceBalanceSummary {
+  currency: CurrencyCode;
+  bankBalance: number;
+  cashBalance: number;
+  totalBalance: number;
+  totalIncome: number;
+  totalExpense: number;
+}
+
+export interface FinanceCategoryAggregate {
+  category: string;
+  income: number;
+  expense: number;
+  net: number;
+}
+
+export interface FinanceSettlementBucket {
+  key: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  openingBalance: number;
+  totalIncome: number;
+  totalExpense: number;
+  netChange: number;
+  closingBalance: number;
+  bankClosingBalance: number;
+  cashClosingBalance: number;
+  transactionCount: number;
+  byCategory: FinanceCategoryAggregate[];
+}
+
 export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
 export type DocumentDirection = 'outbound' | 'inbound';
 export type DocumentStatus =
@@ -415,6 +510,12 @@ export interface PrivacyAuditEntry {
     | 'schedule_event_created'
     | 'schedule_event_updated'
     | 'schedule_event_deleted'
+    | 'finance_account_created'
+    | 'finance_account_updated'
+    | 'finance_account_deleted'
+    | 'finance_transaction_created'
+    | 'finance_transaction_updated'
+    | 'finance_transaction_deleted'
     | 'design_updated';
   targetId: string;
   detail: string;

@@ -10,6 +10,7 @@ import {
   PenTool,
   Shield,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
@@ -54,6 +55,9 @@ const SettingsView = lazyWithRetry(() =>
 );
 const ScheduleView = lazyWithRetry(() =>
   import('./components/ScheduleView').then((m) => ({ default: m.ScheduleView }))
+);
+const FinanceView = lazyWithRetry(() =>
+  import('./components/FinanceView').then((m) => ({ default: m.FinanceView }))
 );
 const ShareDocViewer = lazyWithRetry(() =>
   import('./components/ShareDocViewer').then((m) => ({ default: m.ShareDocViewer }))
@@ -112,6 +116,7 @@ const VALID_WORKSPACE_TABS: readonly WorkspaceTab[] = [
   'documents',
   'design',
   'composer',
+  'finance',
   'settings',
 ];
 
@@ -813,6 +818,7 @@ export default function App() {
           { id: 'composer' as const, label: t.nav.composer, icon: <PenTool className="w-[18px] h-[18px]" /> },
         ]
       : []),
+    { id: 'finance', label: t.nav.finance, icon: <Wallet className="w-[18px] h-[18px]" /> },
     { id: 'settings', label: t.nav.settings, icon: <Shield className="w-[18px] h-[18px]" /> },
   ];
 
@@ -1078,6 +1084,16 @@ export default function App() {
                   setSelectedDocId(docId);
                   setActiveTab('documents');
                 }}
+              />
+            )}
+
+            {activeTab === 'finance' && (
+              <FinanceView
+                t={t}
+                locale={locale}
+                currentUser={user}
+                groups={groups}
+                groupMemberships={groupMemberships}
               />
             )}
 

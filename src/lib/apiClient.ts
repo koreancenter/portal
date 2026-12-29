@@ -11,6 +11,12 @@ import type {
   DocumentDesign,
   DocumentTemplate,
   DocumentReviewItem,
+  FinanceAccount,
+  FinanceAccountInput,
+  FinanceAccountUpdateInput,
+  FinanceTransaction,
+  FinanceTransactionInput,
+  FinanceTransactionUpdateInput,
   Member,
   MemberGroup,
   MemberUpdatePayload,
@@ -175,6 +181,46 @@ export const apiClient = {
   },
   deleteScheduleEvent(id: string) {
     return apiFetch<{ ok: boolean }>(`/api/schedule/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  getFinanceLedger() {
+    return apiFetch<{ accounts: FinanceAccount[]; transactions: FinanceTransaction[] }>('/api/finance/ledger');
+  },
+  createFinanceAccount(input: FinanceAccountInput) {
+    return apiFetch<{ account: FinanceAccount }>('/api/finance/accounts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateFinanceAccount(id: string, input: FinanceAccountUpdateInput) {
+    return apiFetch<{ account: FinanceAccount }>(`/api/finance/accounts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteFinanceAccount(id: string) {
+    return apiFetch<{ ok: boolean }>(`/api/finance/accounts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  createFinanceTransaction(input: FinanceTransactionInput) {
+    return apiFetch<{ transaction: FinanceTransaction }>('/api/finance/transactions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateFinanceTransaction(id: string, input: FinanceTransactionUpdateInput) {
+    return apiFetch<{ transaction: FinanceTransaction }>(
+      `/api/finance/transactions/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+  deleteFinanceTransaction(id: string) {
+    return apiFetch<{ ok: boolean }>(`/api/finance/transactions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
   },

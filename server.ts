@@ -26,6 +26,8 @@ import type {
   DocumentDesign,
   DocumentTemplate,
   DocumentReviewItem,
+  FinanceAccount,
+  FinanceTransaction,
   GroupMembership,
   GroupRole,
   Member,
@@ -72,6 +74,12 @@ import {
   validateNewPassword,
 } from './src/utils/password';
 import { anonymizeMemberRecord, generateMemberLoginId, maskEmail, maskPhone } from './src/utils/privacy';
+import {
+  isCurrencyCode,
+  isFinanceAccountType,
+  isValidDateOnly,
+  normalizeCurrencyAmount,
+} from './src/utils/finance';
 
 dotenv.config();
 
@@ -120,6 +128,20 @@ interface ServerStore {
   auditLogs: PrivacyAuditEntry[];
   reviewItems: DocumentReviewItem[];
   notifications: UserNotification[];
+  financeAccounts: FinanceAccount[];
+  financeTransactions: FinanceTransaction[];
+}
+
+function defaultFinanceAccounts(): FinanceAccount[] {
+  const ts = '2026-01-01T00:00:00.000Z';
+  return [
+    { id: 'acc-org-krw-bank', groupCode: null, name: 'KRW 기본 통장', accountType: 'bank', currency: 'KRW', openingBalance: 0, isActive: true, createdAt: ts, updatedAt: ts },
+    { id: 'acc-org-krw-cash', groupCode: null, name: 'KRW 현금 금고', accountType: 'cash', currency: 'KRW', openingBalance: 0, isActive: true, createdAt: ts, updatedAt: ts },
+    { id: 'acc-org-usd-bank', groupCode: null, name: 'USD Bank Account', accountType: 'bank', currency: 'USD', openingBalance: 0, isActive: true, createdAt: ts, updatedAt: ts },
+    { id: 'acc-org-usd-cash', groupCode: null, name: 'USD Petty Cash', accountType: 'cash', currency: 'USD', openingBalance: 0, isActive: true, createdAt: ts, updatedAt: ts },
+    { id: 'acc-org-idr-bank', groupCode: null, name: 'IDR Bank Account', accountType: 'bank', currency: 'IDR', openingBalance: 0, isActive: true, createdAt: ts, updatedAt: ts },
+    { id: 'acc-org-idr-cash', groupCode: null, name: 'IDR Petty Cash', accountType: 'cash', currency: 'IDR', openingBalance: 0, isActive: true, createdAt: ts, updatedAt: ts },
+  ];
 }
 
 interface AuthSession extends AuthUser {
@@ -224,6 +246,14 @@ function loadStore(): ServerStore {
         if (!Array.isArray(parsed.notifications)) {
           migrated = true;
           parsed.notifications = [];
+        }
+        if (!Array.isArray(parsed.financeAccounts)) {
+          migrated = true;
+          parsed.financeAccounts = defaultFinanceAccounts();
+        }
+        if (!Array.isArray(parsed.financeTransactions)) {
+          migrated = true;
+          parsed.financeTransactions = [];
         }
         const seedById = new Map(SEED_DOCUMENTS.map((d) => [d.id, d]));
         parsed.documents = parsed.documents.map((doc) => {
@@ -344,6 +374,8 @@ function loadStore(): ServerStore {
     auditLogs: structuredClone(SEED_AUDIT_LOGS),
     reviewItems: [],
     notifications: [],
+    financeAccounts: defaultFinanceAccounts(),
+    financeTransactions: [],
   };
   saveStore(initial);
   return initial;
@@ -2684,6 +2716,151 @@ async function startServer(): Promise<void> {
     res.json({ designLibrary: store.designLibrary });
   });
 
+
+  app.post('/api/finance/transactions', requireAuth(store), (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const account = store.financeAccounts.find((a) => a.id === b.accountId);
+    if (!account) {
+      res.status(400).json({ error: 'Selected account does not exist.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, account.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to record transactions for this account.' });
+      return;
+    }
+    if (!isValidDateOnly(b.transactionDate)) {
+      res.status(400).json({ error: 'Valid transaction date (YYYY-MM-DD) is required.' });
+      return;
+    }
+    const category = typeof b.category === 'string' ? b.category.trim().slice(0, 60) : '';
+    if (!category) {
+      res.status(400).json({ error: 'Category is required.' });
+      return;
+    }
+    const description = typeof b.description === 'string' ? b.description.trim().slice(0, 300) : '';
+    const incomeAmount = normalizeCurrencyAmount(Number(b.incomeAmount ?? 0), account.currency);
+    const expenseAmount = normalizeCurrencyAmount(Number(b.expenseAmount ?? 0), account.currency);
+    if (incomeAmount < 0 || expenseAmount < 0 || (incomeAmount === 0 && expenseAmount === 0)) {
+      res.status(400).json({ error: 'Enter a positive income or expense amount.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const transaction: FinanceTransaction = {
+      id: `ftx-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      groupCode: account.groupCode,
+      accountId: account.id,
+      transactionDate: b.transactionDate,
+      category,
+      description,
+      incomeAmount,
+      expenseAmount,
+      currency: account.currency,
+      referenceInvoiceId:
+        typeof b.referenceInvoiceId === 'string' && b.referenceInvoiceId.trim()
+          ? b.referenceInvoiceId.trim()
+          : null,
+      createdBy: req.authUser!.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.financeTransactions.push(transaction);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_created',
+      targetId: transaction.id,
+      detail: `Recorded ${account.currency} ${category} (${b.transactionDate}) +${incomeAmount} / -${expenseAmount}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ transaction });
+  });
+
+  app.patch('/api/finance/transactions/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const tx = store.financeTransactions.find((item) => item.id === req.params.id);
+    if (!tx) {
+      res.status(404).json({ error: 'Transaction not found.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, tx.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to update this transaction.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const nextAccount = store.financeAccounts.find(
+      (a) => a.id === (typeof b.accountId === 'string' && b.accountId.trim() ? b.accountId.trim() : tx.accountId)
+    );
+    if (!nextAccount) {
+      res.status(400).json({ error: 'Selected account does not exist.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, nextAccount.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to move this transaction to the selected account.' });
+      return;
+    }
+    const nextDate = b.transactionDate !== undefined ? b.transactionDate : tx.transactionDate;
+    if (!isValidDateOnly(nextDate)) {
+      res.status(400).json({ error: 'Valid transaction date (YYYY-MM-DD) is required.' });
+      return;
+    }
+    const nextCategory =
+      typeof b.category === 'string' && b.category.trim() ? b.category.trim().slice(0, 60) : tx.category;
+    const nextDescription =
+      typeof b.description === 'string' ? b.description.trim().slice(0, 300) : tx.description;
+    const nextIncome = normalizeCurrencyAmount(
+      b.incomeAmount !== undefined ? Number(b.incomeAmount) : tx.incomeAmount,
+      nextAccount.currency
+    );
+    const nextExpense = normalizeCurrencyAmount(
+      b.expenseAmount !== undefined ? Number(b.expenseAmount) : tx.expenseAmount,
+      nextAccount.currency
+    );
+    if (nextIncome < 0 || nextExpense < 0 || (nextIncome === 0 && nextExpense === 0)) {
+      res.status(400).json({ error: 'Enter a positive income or expense amount.' });
+      return;
+    }
+    tx.groupCode = nextAccount.groupCode;
+    tx.accountId = nextAccount.id;
+    tx.transactionDate = nextDate;
+    tx.category = nextCategory;
+    tx.description = nextDescription;
+    tx.incomeAmount = nextIncome;
+    tx.expenseAmount = nextExpense;
+    tx.currency = nextAccount.currency;
+    tx.updatedAt = new Date().toISOString();
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_updated',
+      targetId: tx.id,
+      detail: `Updated ${nextAccount.currency} ${nextCategory} (${nextDate}) +${nextIncome} / -${nextExpense}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ transaction: tx });
+  });
+
+  app.delete('/api/finance/transactions/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.financeTransactions.findIndex((item) => item.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Transaction not found.' });
+      return;
+    }
+    const tx = store.financeTransactions[idx];
+    if (!canManageFinanceLocal(req.authUser!, tx.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to delete this transaction.' });
+      return;
+    }
+    store.financeTransactions.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_deleted',
+      targetId: tx.id,
+      detail: `Deleted ${tx.currency} ${tx.category} (${tx.transactionDate})`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
   app.post('/api/design/assets', requireAuth(store), (req: AuthedRequest, res) => {
     if (!canWriteDocuments(req.authUser!)) {
       res.status(403).json({ error: 'Document author or higher role is required.' });
@@ -2771,6 +2948,151 @@ async function startServer(): Promise<void> {
     res.json({ designLibrary: store.designLibrary });
   });
 
+
+  app.post('/api/finance/transactions', requireAuth(store), (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const account = store.financeAccounts.find((a) => a.id === b.accountId);
+    if (!account) {
+      res.status(400).json({ error: 'Selected account does not exist.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, account.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to record transactions for this account.' });
+      return;
+    }
+    if (!isValidDateOnly(b.transactionDate)) {
+      res.status(400).json({ error: 'Valid transaction date (YYYY-MM-DD) is required.' });
+      return;
+    }
+    const category = typeof b.category === 'string' ? b.category.trim().slice(0, 60) : '';
+    if (!category) {
+      res.status(400).json({ error: 'Category is required.' });
+      return;
+    }
+    const description = typeof b.description === 'string' ? b.description.trim().slice(0, 300) : '';
+    const incomeAmount = normalizeCurrencyAmount(Number(b.incomeAmount ?? 0), account.currency);
+    const expenseAmount = normalizeCurrencyAmount(Number(b.expenseAmount ?? 0), account.currency);
+    if (incomeAmount < 0 || expenseAmount < 0 || (incomeAmount === 0 && expenseAmount === 0)) {
+      res.status(400).json({ error: 'Enter a positive income or expense amount.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const transaction: FinanceTransaction = {
+      id: `ftx-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      groupCode: account.groupCode,
+      accountId: account.id,
+      transactionDate: b.transactionDate,
+      category,
+      description,
+      incomeAmount,
+      expenseAmount,
+      currency: account.currency,
+      referenceInvoiceId:
+        typeof b.referenceInvoiceId === 'string' && b.referenceInvoiceId.trim()
+          ? b.referenceInvoiceId.trim()
+          : null,
+      createdBy: req.authUser!.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.financeTransactions.push(transaction);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_created',
+      targetId: transaction.id,
+      detail: `Recorded ${account.currency} ${category} (${b.transactionDate}) +${incomeAmount} / -${expenseAmount}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ transaction });
+  });
+
+  app.patch('/api/finance/transactions/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const tx = store.financeTransactions.find((item) => item.id === req.params.id);
+    if (!tx) {
+      res.status(404).json({ error: 'Transaction not found.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, tx.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to update this transaction.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const nextAccount = store.financeAccounts.find(
+      (a) => a.id === (typeof b.accountId === 'string' && b.accountId.trim() ? b.accountId.trim() : tx.accountId)
+    );
+    if (!nextAccount) {
+      res.status(400).json({ error: 'Selected account does not exist.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, nextAccount.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to move this transaction to the selected account.' });
+      return;
+    }
+    const nextDate = b.transactionDate !== undefined ? b.transactionDate : tx.transactionDate;
+    if (!isValidDateOnly(nextDate)) {
+      res.status(400).json({ error: 'Valid transaction date (YYYY-MM-DD) is required.' });
+      return;
+    }
+    const nextCategory =
+      typeof b.category === 'string' && b.category.trim() ? b.category.trim().slice(0, 60) : tx.category;
+    const nextDescription =
+      typeof b.description === 'string' ? b.description.trim().slice(0, 300) : tx.description;
+    const nextIncome = normalizeCurrencyAmount(
+      b.incomeAmount !== undefined ? Number(b.incomeAmount) : tx.incomeAmount,
+      nextAccount.currency
+    );
+    const nextExpense = normalizeCurrencyAmount(
+      b.expenseAmount !== undefined ? Number(b.expenseAmount) : tx.expenseAmount,
+      nextAccount.currency
+    );
+    if (nextIncome < 0 || nextExpense < 0 || (nextIncome === 0 && nextExpense === 0)) {
+      res.status(400).json({ error: 'Enter a positive income or expense amount.' });
+      return;
+    }
+    tx.groupCode = nextAccount.groupCode;
+    tx.accountId = nextAccount.id;
+    tx.transactionDate = nextDate;
+    tx.category = nextCategory;
+    tx.description = nextDescription;
+    tx.incomeAmount = nextIncome;
+    tx.expenseAmount = nextExpense;
+    tx.currency = nextAccount.currency;
+    tx.updatedAt = new Date().toISOString();
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_updated',
+      targetId: tx.id,
+      detail: `Updated ${nextAccount.currency} ${nextCategory} (${nextDate}) +${nextIncome} / -${nextExpense}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ transaction: tx });
+  });
+
+  app.delete('/api/finance/transactions/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.financeTransactions.findIndex((item) => item.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Transaction not found.' });
+      return;
+    }
+    const tx = store.financeTransactions[idx];
+    if (!canManageFinanceLocal(req.authUser!, tx.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to delete this transaction.' });
+      return;
+    }
+    store.financeTransactions.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_deleted',
+      targetId: tx.id,
+      detail: `Deleted ${tx.currency} ${tx.category} (${tx.transactionDate})`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
   app.post('/api/design/defaults', requireAuth(store), (req: AuthedRequest, res) => {
     if (!canWriteDocuments(req.authUser!)) {
       res.status(403).json({ error: 'Document author or higher role is required.' });
@@ -2791,6 +3113,278 @@ async function startServer(): Promise<void> {
     });
     saveStore(store);
     res.json({ designLibrary: store.designLibrary });
+  });
+
+  // Finance Management CRUD (Local Dev Parity)
+  const canManageFinanceLocal = (user: AuthSession, groupCode: string | null): boolean => {
+    if (user.role === 'admin') return true;
+    if (!groupCode) return false;
+    return store.groupMemberships.some(
+      (m) => m.groupCode === groupCode && m.memberId === user.id && m.groupRole === 'group_admin'
+    );
+  };
+
+  const canViewFinanceLocal = (user: AuthSession, groupCode: string | null): boolean => {
+    if (user.role === 'admin') return true;
+    if (!groupCode) return true;
+    return (
+      user.branchCode === groupCode ||
+      store.groupMemberships.some((m) => m.groupCode === groupCode && m.memberId === user.id)
+    );
+  };
+
+  app.get('/api/finance/ledger', requireAuth(store), (req: AuthedRequest, res) => {
+    const accounts = store.financeAccounts.filter((a) => canViewFinanceLocal(req.authUser!, a.groupCode));
+    const allowedIds = new Set(accounts.map((a) => a.id));
+    const transactions = store.financeTransactions.filter(
+      (tx) => allowedIds.has(tx.accountId) && canViewFinanceLocal(req.authUser!, tx.groupCode)
+    );
+    res.json({ accounts, transactions });
+  });
+
+  app.post('/api/finance/accounts', requireAuth(store), (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const name = typeof b.name === 'string' ? b.name.trim().slice(0, 80) : '';
+    const rawGroupCode = typeof b.groupCode === 'string' && b.groupCode.trim() ? b.groupCode.trim() : null;
+    if (!name) {
+      res.status(400).json({ error: 'Account name is required.' });
+      return;
+    }
+    if (!isFinanceAccountType(b.accountType)) {
+      res.status(400).json({ error: 'Account type must be bank or cash.' });
+      return;
+    }
+    if (!isCurrencyCode(b.currency)) {
+      res.status(400).json({ error: 'Currency must be USD, KRW, or IDR.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, rawGroupCode)) {
+      res.status(403).json({ error: 'Administrator or group administrator privileges required.' });
+      return;
+    }
+    const openingBalance = normalizeCurrencyAmount(Number(b.openingBalance ?? 0), b.currency);
+    const now = new Date().toISOString();
+    const account: FinanceAccount = {
+      id: `acc-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      groupCode: rawGroupCode,
+      name,
+      accountType: b.accountType,
+      currency: b.currency,
+      openingBalance,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.financeAccounts.push(account);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_account_created',
+      targetId: account.id,
+      detail: `Created ${account.currency} ${account.accountType} account "${account.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ account });
+  });
+
+  app.patch('/api/finance/accounts/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const account = store.financeAccounts.find((a) => a.id === req.params.id);
+    if (!account) {
+      res.status(404).json({ error: 'Finance account not found.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, account.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to update this account.' });
+      return;
+    }
+    const b = req.body ?? {};
+    if (typeof b.name === 'string' && b.name.trim()) account.name = b.name.trim().slice(0, 80);
+    if (isFinanceAccountType(b.accountType)) account.accountType = b.accountType;
+    if (b.openingBalance !== undefined) {
+      account.openingBalance = normalizeCurrencyAmount(Number(b.openingBalance), account.currency);
+    }
+    if (typeof b.isActive === 'boolean') account.isActive = b.isActive;
+    account.updatedAt = new Date().toISOString();
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_account_updated',
+      targetId: account.id,
+      detail: `Updated ${account.currency} account "${account.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ account });
+  });
+
+  app.delete('/api/finance/accounts/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.financeAccounts.findIndex((a) => a.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Finance account not found.' });
+      return;
+    }
+    const account = store.financeAccounts[idx];
+    if (!canManageFinanceLocal(req.authUser!, account.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to delete this account.' });
+      return;
+    }
+    if (store.financeTransactions.some((tx) => tx.accountId === account.id)) {
+      res.status(409).json({ error: 'Cannot delete an account that still has ledger transactions.' });
+      return;
+    }
+    store.financeAccounts.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_account_deleted',
+      targetId: account.id,
+      detail: `Deleted ${account.currency} account "${account.name}"`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/finance/transactions', requireAuth(store), (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const account = store.financeAccounts.find((a) => a.id === b.accountId);
+    if (!account) {
+      res.status(400).json({ error: 'Selected account does not exist.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, account.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to record transactions for this account.' });
+      return;
+    }
+    if (!isValidDateOnly(b.transactionDate)) {
+      res.status(400).json({ error: 'Valid transaction date (YYYY-MM-DD) is required.' });
+      return;
+    }
+    const category = typeof b.category === 'string' ? b.category.trim().slice(0, 60) : '';
+    if (!category) {
+      res.status(400).json({ error: 'Category is required.' });
+      return;
+    }
+    const description = typeof b.description === 'string' ? b.description.trim().slice(0, 300) : '';
+    const incomeAmount = normalizeCurrencyAmount(Number(b.incomeAmount ?? 0), account.currency);
+    const expenseAmount = normalizeCurrencyAmount(Number(b.expenseAmount ?? 0), account.currency);
+    if (incomeAmount < 0 || expenseAmount < 0 || (incomeAmount === 0 && expenseAmount === 0)) {
+      res.status(400).json({ error: 'Enter a positive income or expense amount.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const transaction: FinanceTransaction = {
+      id: `ftx-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      groupCode: account.groupCode,
+      accountId: account.id,
+      transactionDate: b.transactionDate,
+      category,
+      description,
+      incomeAmount,
+      expenseAmount,
+      currency: account.currency,
+      referenceInvoiceId:
+        typeof b.referenceInvoiceId === 'string' && b.referenceInvoiceId.trim()
+          ? b.referenceInvoiceId.trim()
+          : null,
+      createdBy: req.authUser!.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.financeTransactions.push(transaction);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_created',
+      targetId: transaction.id,
+      detail: `Recorded ${account.currency} ${category} (${b.transactionDate}) +${incomeAmount} / -${expenseAmount}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ transaction });
+  });
+
+  app.patch('/api/finance/transactions/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const tx = store.financeTransactions.find((item) => item.id === req.params.id);
+    if (!tx) {
+      res.status(404).json({ error: 'Transaction not found.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, tx.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to update this transaction.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const nextAccount = store.financeAccounts.find(
+      (a) => a.id === (typeof b.accountId === 'string' && b.accountId.trim() ? b.accountId.trim() : tx.accountId)
+    );
+    if (!nextAccount) {
+      res.status(400).json({ error: 'Selected account does not exist.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, nextAccount.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to move this transaction to the selected account.' });
+      return;
+    }
+    const nextDate = b.transactionDate !== undefined ? b.transactionDate : tx.transactionDate;
+    if (!isValidDateOnly(nextDate)) {
+      res.status(400).json({ error: 'Valid transaction date (YYYY-MM-DD) is required.' });
+      return;
+    }
+    const nextCategory =
+      typeof b.category === 'string' && b.category.trim() ? b.category.trim().slice(0, 60) : tx.category;
+    const nextDescription =
+      typeof b.description === 'string' ? b.description.trim().slice(0, 300) : tx.description;
+    const nextIncome = normalizeCurrencyAmount(
+      b.incomeAmount !== undefined ? Number(b.incomeAmount) : tx.incomeAmount,
+      nextAccount.currency
+    );
+    const nextExpense = normalizeCurrencyAmount(
+      b.expenseAmount !== undefined ? Number(b.expenseAmount) : tx.expenseAmount,
+      nextAccount.currency
+    );
+    if (nextIncome < 0 || nextExpense < 0 || (nextIncome === 0 && nextExpense === 0)) {
+      res.status(400).json({ error: 'Enter a positive income or expense amount.' });
+      return;
+    }
+    tx.groupCode = nextAccount.groupCode;
+    tx.accountId = nextAccount.id;
+    tx.transactionDate = nextDate;
+    tx.category = nextCategory;
+    tx.description = nextDescription;
+    tx.incomeAmount = nextIncome;
+    tx.expenseAmount = nextExpense;
+    tx.currency = nextAccount.currency;
+    tx.updatedAt = new Date().toISOString();
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_updated',
+      targetId: tx.id,
+      detail: `Updated ${nextAccount.currency} ${nextCategory} (${nextDate}) +${nextIncome} / -${nextExpense}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ transaction: tx });
+  });
+
+  app.delete('/api/finance/transactions/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.financeTransactions.findIndex((item) => item.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Transaction not found.' });
+      return;
+    }
+    const tx = store.financeTransactions[idx];
+    if (!canManageFinanceLocal(req.authUser!, tx.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to delete this transaction.' });
+      return;
+    }
+    store.financeTransactions.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'finance_transaction_deleted',
+      targetId: tx.id,
+      detail: `Deleted ${tx.currency} ${tx.category} (${tx.transactionDate})`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ ok: true });
   });
 
   // R2-compatible Attachment Upload / Download (strict path.resolve confinement)
