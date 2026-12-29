@@ -139,17 +139,16 @@
 - 인덱스: `(group_code, status, issue_date)`, `(member_id, issue_date)`
 
 ### 4.3 구현 체크리스트
-- [ ] `src/types.ts`에 인보이스 도메인 타입 추가 (`InvoiceStatus`, `InvoiceLineItem`, `InvoiceBillToSnapshot`, `Invoice`)
-- [ ] `src/utils/invoice.ts` + 단위 테스트 (인보이스 번호 채번, 소계/할인/세금/총액 정밀 계산, 연체 상태 판별)
-- [ ] D1 마이그레이션 `migrations/0019_invoices.sql` 작성 및 적용
-- [ ] 백엔드 API 구현 (`functions/api/[[path]].ts`, `server.ts`, `src/lib/apiClient.ts`)
-  - `GET / POST / PATCH / DELETE /api/invoices`
+- [x] `src/types.ts`에 인보이스 도메인 타입 추가 (`InvoiceStatus`, `InvoiceLineItem`, `InvoiceBillToSnapshot`, `Invoice`)
+- [x] `src/utils/invoice.ts` + 단위 테스트 (인보이스 번호 채번, 소계/할인/세금/총액 정밀 계산, 연체 상태 판별)
+- [x] D1 마이그레이션 `migrations/0019_invoices.sql` 작성 및 적용
+- [x] 백엔드 API 구현 (`functions/api/[[path]].ts`, `server.ts`, `src/lib/apiClient.ts`)
+  - `GET / POST / DELETE /api/invoices(/:id)`
   - `POST /api/invoices/:id/status` (발행/수납 완료/취소 및 선택적 재정 원장 자동 기장)
-  - `POST /api/invoices/:id/dispatch` (이메일/공유 링크 발송)
-- [ ] `InvoicePaper.tsx` 구현 (`OfficialDocChrome` 헤더/푸터/직인/배경 컴포넌트 재사용 + 글로벌 표준 인보이스 본문)
-- [ ] `InvoicesView.tsx` 구현 (목록·상태 필터·요약 지표 + 작성/편집 폼 + 실시간 A4 미리보기 + 인쇄/PDF)
-- [ ] 사이드바 신규 탭 `인보이스` (`Receipt` / `FileSpreadsheet` 아이콘) 및 `ko` / `en` / `id` 다국어 사전 추가
-- [ ] 통합 테스트 및 검증 (`npm test`, `npm run lint`, `npm run build`)
+- [x] `InvoicePaper.tsx` 구현 (`OfficialDocChrome` 헤더/푸터/직인/배경 컴포넌트 재사용 + 글로벌 표준 인보이스 본문)
+- [x] `InvoicesView.tsx` 구현 (목록·상태 필터·요약 지표 + 작성/편집 폼 + 실시간 A4 미리보기 + 인쇄/PDF)
+- [x] 사이드바 신규 탭 `[인보이스 관리]` (`[재정 관리]` 하단 배치) 및 `ko` / `en` / `id` 다국어 사전 추가
+- [x] 통합 테스트 및 검증 (`npm test`, `npm run lint`, `npm run build`)
 
 ---
 

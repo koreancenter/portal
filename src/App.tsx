@@ -8,6 +8,7 @@ import {
   Menu,
   Palette,
   PenTool,
+  Receipt,
   Shield,
   Users,
   Wallet,
@@ -89,6 +90,9 @@ const ScheduleView = lazyWithRetry(() =>
 const FinanceView = lazyWithRetry(() =>
   import('./components/FinanceView').then((m) => ({ default: m.FinanceView }))
 );
+const InvoicesView = lazyWithRetry(() =>
+  import('./components/InvoicesView').then((m) => ({ default: m.InvoicesView }))
+);
 const ShareDocViewer = lazyWithRetry(() =>
   import('./components/ShareDocViewer').then((m) => ({ default: m.ShareDocViewer }))
 );
@@ -147,6 +151,7 @@ const VALID_WORKSPACE_TABS: readonly WorkspaceTab[] = [
   'design',
   'composer',
   'finance',
+  'invoices',
   'settings',
 ];
 
@@ -849,6 +854,7 @@ export default function App() {
         ]
       : []),
     { id: 'finance', label: t.nav.finance, icon: <Wallet className="w-[18px] h-[18px]" /> },
+    { id: 'invoices', label: t.nav.invoices, icon: <Receipt className="w-[18px] h-[18px]" /> },
     { id: 'settings', label: t.nav.settings, icon: <Shield className="w-[18px] h-[18px]" /> },
   ];
 
@@ -1124,6 +1130,19 @@ export default function App() {
                 currentUser={user}
                 groups={groups}
                 groupMemberships={groupMemberships}
+              />
+            )}
+
+            {activeTab === 'invoices' && (
+              <InvoicesView
+                t={t}
+                locale={locale}
+                currentUser={user}
+                members={members}
+                groups={groups}
+                groupMemberships={groupMemberships}
+                sharedDesignLibrary={designLibrary}
+                designLibraries={designLibraries}
               />
             )}
 

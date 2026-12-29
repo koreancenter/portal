@@ -30,6 +30,8 @@ import type {
   FinanceTransaction,
   GroupMembership,
   GroupRole,
+  Invoice,
+  InvoiceBillToSnapshot,
   Member,
   MemberGroup,
   MemberRole,
@@ -80,6 +82,11 @@ import {
   isValidDateOnly,
   normalizeCurrencyAmount,
 } from './src/utils/finance';
+import {
+  computeInvoiceTotals,
+  generateInvoiceNumber,
+  isInvoiceStatus,
+} from './src/utils/invoice';
 
 dotenv.config();
 
@@ -130,6 +137,7 @@ interface ServerStore {
   notifications: UserNotification[];
   financeAccounts: FinanceAccount[];
   financeTransactions: FinanceTransaction[];
+  invoices: Invoice[];
 }
 
 function defaultFinanceAccounts(): FinanceAccount[] {
@@ -255,6 +263,10 @@ function loadStore(): ServerStore {
           migrated = true;
           parsed.financeTransactions = [];
         }
+        if (!Array.isArray(parsed.invoices)) {
+          migrated = true;
+          parsed.invoices = [];
+        }
         const seedById = new Map(SEED_DOCUMENTS.map((d) => [d.id, d]));
         parsed.documents = parsed.documents.map((doc) => {
           let nextDoc = {
@@ -376,6 +388,7 @@ function loadStore(): ServerStore {
     notifications: [],
     financeAccounts: defaultFinanceAccounts(),
     financeTransactions: [],
+    invoices: [],
   };
   saveStore(initial);
   return initial;
@@ -2861,6 +2874,259 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+
+  // Invoice Management CRUD (Local Dev Parity)
+  app.get('/api/invoices', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const invoices = store.invoices
+      .filter((inv) => user.role === 'admin' || inv.memberId === user.id || canViewFinanceLocal(user, inv.groupCode))
+      .slice()
+      .sort((a, b) => b.issueDate.localeCompare(a.issueDate) || b.createdAt.localeCompare(a.createdAt));
+    res.json({ invoices });
+  });
+
+  app.post('/api/invoices', requireAuth(store), (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const existing = typeof b.id === 'string' && b.id.trim()
+      ? store.invoices.find((inv) => inv.id === b.id.trim()) ?? null
+      : null;
+    if (typeof b.id === 'string' && b.id.trim() && !existing) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    const rawGroupCode =
+      b.groupCode !== undefined
+        ? typeof b.groupCode === 'string' && b.groupCode.trim()
+          ? b.groupCode.trim()
+          : null
+        : existing?.groupCode ?? null;
+    if (!canManageFinanceLocal(req.authUser!, rawGroupCode) || (existing && !canManageFinanceLocal(req.authUser!, existing.groupCode))) {
+      res.status(403).json({ error: 'Administrator or group administrator privileges required.' });
+      return;
+    }
+    const memberId = typeof b.memberId === 'string' ? b.memberId.trim() : existing?.memberId || '';
+    const member = store.members.find((m) => m.id === memberId);
+    if (!member) {
+      res.status(400).json({ error: 'Selected member does not exist.' });
+      return;
+    }
+    const currency = b.currency ?? existing?.currency;
+    if (!isCurrencyCode(currency)) {
+      res.status(400).json({ error: 'Currency must be USD, KRW, or IDR.' });
+      return;
+    }
+    const issueDate = b.issueDate ?? existing?.issueDate;
+    const dueDate = b.dueDate ?? existing?.dueDate;
+    if (!isValidDateOnly(issueDate) || !isValidDateOnly(dueDate)) {
+      res.status(400).json({ error: 'Valid issue date and due date (YYYY-MM-DD) are required.' });
+      return;
+    }
+    const rawItems = Array.isArray(b.lineItems) ? b.lineItems : [];
+    const normalizedInputItems = rawItems
+      .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item: Record<string, unknown>, idx: number) => ({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `li-${idx + 1}`,
+        description: typeof item.description === 'string' ? item.description.trim().slice(0, 200) : '',
+        quantity: Number(item.quantity ?? 1),
+        unitPrice: Number(item.unitPrice ?? 0),
+      }))
+      .filter((item: { description: string; quantity: number }) => item.description.length > 0 && item.quantity > 0);
+    if (normalizedInputItems.length === 0) {
+      res.status(400).json({ error: 'At least one invoice line item with description is required.' });
+      return;
+    }
+    const totals = computeInvoiceTotals(
+      normalizedInputItems,
+      currency,
+      Number(b.discountAmount ?? 0),
+      Number(b.taxRate ?? 0)
+    );
+    const nextStatus = b.status !== undefined && isInvoiceStatus(b.status) ? b.status : existing?.status ?? 'draft';
+    const billTo: InvoiceBillToSnapshot = {
+      memberId: member.id,
+      fullName: member.fullName,
+      organization: member.organization,
+      title: member.title,
+      email: member.email,
+      phone: member.phone,
+      branchCode: member.branchCode,
+    };
+    const design = sanitizeDocumentDesign(
+      b.design && typeof b.design === 'object' ? (b.design as Partial<DocumentDesign>) : {},
+      existing?.design ?? DEFAULT_DOCUMENT_DESIGN
+    );
+    const paymentInstructions = typeof b.paymentInstructions === 'string' ? b.paymentInstructions.trim().slice(0, 1000) : '';
+    const notes = typeof b.notes === 'string' ? b.notes.trim().slice(0, 1000) : '';
+    const now = new Date().toISOString();
+
+    if (existing) {
+      existing.invoiceNumber =
+        typeof b.invoiceNumber === 'string' && b.invoiceNumber.trim()
+          ? b.invoiceNumber.trim().slice(0, 40)
+          : existing.invoiceNumber;
+      existing.groupCode = rawGroupCode;
+      existing.memberId = member.id;
+      existing.billTo = billTo;
+      existing.currency = currency;
+      existing.issueDate = issueDate;
+      existing.dueDate = dueDate;
+      existing.status = nextStatus;
+      existing.lineItems = totals.lineItems;
+      existing.subtotalAmount = totals.subtotalAmount;
+      existing.discountAmount = totals.discountAmount;
+      existing.taxRate = totals.taxRate;
+      existing.taxAmount = totals.taxAmount;
+      existing.totalAmount = totals.totalAmount;
+      existing.paymentInstructions = paymentInstructions;
+      existing.notes = notes;
+      existing.design = design;
+      existing.updatedAt = now;
+      addAudit(store, {
+        actorLoginId: req.authUser!.loginId,
+        action: 'invoice_updated',
+        targetId: existing.id,
+        detail: `Updated invoice ${existing.invoiceNumber} (${currency} ${totals.totalAmount}) for ${member.fullName}`,
+        jurisdiction: 'GLOBAL',
+      });
+      saveStore(store);
+      res.json({ invoice: existing });
+      return;
+    }
+
+    const invoiceNumber =
+      typeof b.invoiceNumber === 'string' && b.invoiceNumber.trim()
+        ? b.invoiceNumber.trim().slice(0, 40)
+        : generateInvoiceNumber(
+            rawGroupCode ?? member.branchCode,
+            store.invoices.map((i) => i.invoiceNumber),
+            issueDate
+          );
+    const invoice: Invoice = {
+      id: `inv-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      invoiceNumber,
+      groupCode: rawGroupCode,
+      memberId: member.id,
+      billTo,
+      currency,
+      issueDate,
+      dueDate,
+      status: nextStatus,
+      lineItems: totals.lineItems,
+      subtotalAmount: totals.subtotalAmount,
+      discountAmount: totals.discountAmount,
+      taxRate: totals.taxRate,
+      taxAmount: totals.taxAmount,
+      totalAmount: totals.totalAmount,
+      paymentInstructions,
+      notes,
+      design,
+      paidAt: null,
+      paidAccountId: null,
+      linkedTransactionId: null,
+      verificationToken: `invv-${crypto.randomBytes(6).toString('hex')}`,
+      createdBy: req.authUser!.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.invoices.unshift(invoice);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_created',
+      targetId: invoice.id,
+      detail: `Created invoice ${invoice.invoiceNumber} (${currency} ${totals.totalAmount}) for ${member.fullName}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ invoice });
+  });
+
+  app.post('/api/invoices/:id/status', requireAuth(store), (req: AuthedRequest, res) => {
+    const invoice = store.invoices.find((inv) => inv.id === req.params.id);
+    if (!invoice) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, invoice.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to update this invoice.' });
+      return;
+    }
+    const b = req.body ?? {};
+    if (!isInvoiceStatus(b.status)) {
+      res.status(400).json({ error: 'Valid invoice status is required.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    let createdTx: FinanceTransaction | undefined;
+    if (b.status === 'paid') {
+      invoice.paidAt = invoice.paidAt || now;
+      const accountId = typeof b.accountId === 'string' && b.accountId.trim() ? b.accountId.trim() : null;
+      if (b.recordToFinance && accountId && !invoice.linkedTransactionId) {
+        const acc = store.financeAccounts.find((a) => a.id === accountId);
+        if (!acc) {
+          res.status(400).json({ error: 'Selected finance account does not exist.' });
+          return;
+        }
+        if (acc.currency !== invoice.currency) {
+          res.status(400).json({ error: `Account currency (${acc.currency}) must match invoice currency (${invoice.currency}).` });
+          return;
+        }
+        const tx: FinanceTransaction = {
+          id: `ftx-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          groupCode: acc.groupCode,
+          accountId: acc.id,
+          transactionDate: now.slice(0, 10),
+          category: '인보이스 수납',
+          description: `${invoice.invoiceNumber} · ${invoice.billTo.fullName} (${invoice.billTo.organization})`,
+          incomeAmount: invoice.totalAmount,
+          expenseAmount: 0,
+          currency: acc.currency,
+          referenceInvoiceId: invoice.id,
+          createdBy: req.authUser!.loginId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        store.financeTransactions.push(tx);
+        invoice.paidAccountId = acc.id;
+        invoice.linkedTransactionId = tx.id;
+        createdTx = tx;
+      }
+    }
+    invoice.status = b.status;
+    invoice.updatedAt = now;
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_status_updated',
+      targetId: invoice.id,
+      detail: `Changed invoice ${invoice.invoiceNumber} status to ${b.status}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ invoice, ...(createdTx ? { transaction: createdTx } : {}) });
+  });
+
+  app.delete('/api/invoices/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.invoices.findIndex((inv) => inv.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    const invoice = store.invoices[idx];
+    if (!canManageFinanceLocal(req.authUser!, invoice.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to delete this invoice.' });
+      return;
+    }
+    store.invoices.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_deleted',
+      targetId: invoice.id,
+      detail: `Deleted invoice ${invoice.invoiceNumber}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
   app.post('/api/design/assets', requireAuth(store), (req: AuthedRequest, res) => {
     if (!canWriteDocuments(req.authUser!)) {
       res.status(403).json({ error: 'Document author or higher role is required.' });
@@ -3087,6 +3353,259 @@ async function startServer(): Promise<void> {
       action: 'finance_transaction_deleted',
       targetId: tx.id,
       detail: `Deleted ${tx.currency} ${tx.category} (${tx.transactionDate})`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+
+  // Invoice Management CRUD (Local Dev Parity)
+  app.get('/api/invoices', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const invoices = store.invoices
+      .filter((inv) => user.role === 'admin' || inv.memberId === user.id || canViewFinanceLocal(user, inv.groupCode))
+      .slice()
+      .sort((a, b) => b.issueDate.localeCompare(a.issueDate) || b.createdAt.localeCompare(a.createdAt));
+    res.json({ invoices });
+  });
+
+  app.post('/api/invoices', requireAuth(store), (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const existing = typeof b.id === 'string' && b.id.trim()
+      ? store.invoices.find((inv) => inv.id === b.id.trim()) ?? null
+      : null;
+    if (typeof b.id === 'string' && b.id.trim() && !existing) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    const rawGroupCode =
+      b.groupCode !== undefined
+        ? typeof b.groupCode === 'string' && b.groupCode.trim()
+          ? b.groupCode.trim()
+          : null
+        : existing?.groupCode ?? null;
+    if (!canManageFinanceLocal(req.authUser!, rawGroupCode) || (existing && !canManageFinanceLocal(req.authUser!, existing.groupCode))) {
+      res.status(403).json({ error: 'Administrator or group administrator privileges required.' });
+      return;
+    }
+    const memberId = typeof b.memberId === 'string' ? b.memberId.trim() : existing?.memberId || '';
+    const member = store.members.find((m) => m.id === memberId);
+    if (!member) {
+      res.status(400).json({ error: 'Selected member does not exist.' });
+      return;
+    }
+    const currency = b.currency ?? existing?.currency;
+    if (!isCurrencyCode(currency)) {
+      res.status(400).json({ error: 'Currency must be USD, KRW, or IDR.' });
+      return;
+    }
+    const issueDate = b.issueDate ?? existing?.issueDate;
+    const dueDate = b.dueDate ?? existing?.dueDate;
+    if (!isValidDateOnly(issueDate) || !isValidDateOnly(dueDate)) {
+      res.status(400).json({ error: 'Valid issue date and due date (YYYY-MM-DD) are required.' });
+      return;
+    }
+    const rawItems = Array.isArray(b.lineItems) ? b.lineItems : [];
+    const normalizedInputItems = rawItems
+      .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item: Record<string, unknown>, idx: number) => ({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `li-${idx + 1}`,
+        description: typeof item.description === 'string' ? item.description.trim().slice(0, 200) : '',
+        quantity: Number(item.quantity ?? 1),
+        unitPrice: Number(item.unitPrice ?? 0),
+      }))
+      .filter((item: { description: string; quantity: number }) => item.description.length > 0 && item.quantity > 0);
+    if (normalizedInputItems.length === 0) {
+      res.status(400).json({ error: 'At least one invoice line item with description is required.' });
+      return;
+    }
+    const totals = computeInvoiceTotals(
+      normalizedInputItems,
+      currency,
+      Number(b.discountAmount ?? 0),
+      Number(b.taxRate ?? 0)
+    );
+    const nextStatus = b.status !== undefined && isInvoiceStatus(b.status) ? b.status : existing?.status ?? 'draft';
+    const billTo: InvoiceBillToSnapshot = {
+      memberId: member.id,
+      fullName: member.fullName,
+      organization: member.organization,
+      title: member.title,
+      email: member.email,
+      phone: member.phone,
+      branchCode: member.branchCode,
+    };
+    const design = sanitizeDocumentDesign(
+      b.design && typeof b.design === 'object' ? (b.design as Partial<DocumentDesign>) : {},
+      existing?.design ?? DEFAULT_DOCUMENT_DESIGN
+    );
+    const paymentInstructions = typeof b.paymentInstructions === 'string' ? b.paymentInstructions.trim().slice(0, 1000) : '';
+    const notes = typeof b.notes === 'string' ? b.notes.trim().slice(0, 1000) : '';
+    const now = new Date().toISOString();
+
+    if (existing) {
+      existing.invoiceNumber =
+        typeof b.invoiceNumber === 'string' && b.invoiceNumber.trim()
+          ? b.invoiceNumber.trim().slice(0, 40)
+          : existing.invoiceNumber;
+      existing.groupCode = rawGroupCode;
+      existing.memberId = member.id;
+      existing.billTo = billTo;
+      existing.currency = currency;
+      existing.issueDate = issueDate;
+      existing.dueDate = dueDate;
+      existing.status = nextStatus;
+      existing.lineItems = totals.lineItems;
+      existing.subtotalAmount = totals.subtotalAmount;
+      existing.discountAmount = totals.discountAmount;
+      existing.taxRate = totals.taxRate;
+      existing.taxAmount = totals.taxAmount;
+      existing.totalAmount = totals.totalAmount;
+      existing.paymentInstructions = paymentInstructions;
+      existing.notes = notes;
+      existing.design = design;
+      existing.updatedAt = now;
+      addAudit(store, {
+        actorLoginId: req.authUser!.loginId,
+        action: 'invoice_updated',
+        targetId: existing.id,
+        detail: `Updated invoice ${existing.invoiceNumber} (${currency} ${totals.totalAmount}) for ${member.fullName}`,
+        jurisdiction: 'GLOBAL',
+      });
+      saveStore(store);
+      res.json({ invoice: existing });
+      return;
+    }
+
+    const invoiceNumber =
+      typeof b.invoiceNumber === 'string' && b.invoiceNumber.trim()
+        ? b.invoiceNumber.trim().slice(0, 40)
+        : generateInvoiceNumber(
+            rawGroupCode ?? member.branchCode,
+            store.invoices.map((i) => i.invoiceNumber),
+            issueDate
+          );
+    const invoice: Invoice = {
+      id: `inv-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      invoiceNumber,
+      groupCode: rawGroupCode,
+      memberId: member.id,
+      billTo,
+      currency,
+      issueDate,
+      dueDate,
+      status: nextStatus,
+      lineItems: totals.lineItems,
+      subtotalAmount: totals.subtotalAmount,
+      discountAmount: totals.discountAmount,
+      taxRate: totals.taxRate,
+      taxAmount: totals.taxAmount,
+      totalAmount: totals.totalAmount,
+      paymentInstructions,
+      notes,
+      design,
+      paidAt: null,
+      paidAccountId: null,
+      linkedTransactionId: null,
+      verificationToken: `invv-${crypto.randomBytes(6).toString('hex')}`,
+      createdBy: req.authUser!.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.invoices.unshift(invoice);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_created',
+      targetId: invoice.id,
+      detail: `Created invoice ${invoice.invoiceNumber} (${currency} ${totals.totalAmount}) for ${member.fullName}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ invoice });
+  });
+
+  app.post('/api/invoices/:id/status', requireAuth(store), (req: AuthedRequest, res) => {
+    const invoice = store.invoices.find((inv) => inv.id === req.params.id);
+    if (!invoice) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, invoice.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to update this invoice.' });
+      return;
+    }
+    const b = req.body ?? {};
+    if (!isInvoiceStatus(b.status)) {
+      res.status(400).json({ error: 'Valid invoice status is required.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    let createdTx: FinanceTransaction | undefined;
+    if (b.status === 'paid') {
+      invoice.paidAt = invoice.paidAt || now;
+      const accountId = typeof b.accountId === 'string' && b.accountId.trim() ? b.accountId.trim() : null;
+      if (b.recordToFinance && accountId && !invoice.linkedTransactionId) {
+        const acc = store.financeAccounts.find((a) => a.id === accountId);
+        if (!acc) {
+          res.status(400).json({ error: 'Selected finance account does not exist.' });
+          return;
+        }
+        if (acc.currency !== invoice.currency) {
+          res.status(400).json({ error: `Account currency (${acc.currency}) must match invoice currency (${invoice.currency}).` });
+          return;
+        }
+        const tx: FinanceTransaction = {
+          id: `ftx-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          groupCode: acc.groupCode,
+          accountId: acc.id,
+          transactionDate: now.slice(0, 10),
+          category: '인보이스 수납',
+          description: `${invoice.invoiceNumber} · ${invoice.billTo.fullName} (${invoice.billTo.organization})`,
+          incomeAmount: invoice.totalAmount,
+          expenseAmount: 0,
+          currency: acc.currency,
+          referenceInvoiceId: invoice.id,
+          createdBy: req.authUser!.loginId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        store.financeTransactions.push(tx);
+        invoice.paidAccountId = acc.id;
+        invoice.linkedTransactionId = tx.id;
+        createdTx = tx;
+      }
+    }
+    invoice.status = b.status;
+    invoice.updatedAt = now;
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_status_updated',
+      targetId: invoice.id,
+      detail: `Changed invoice ${invoice.invoiceNumber} status to ${b.status}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ invoice, ...(createdTx ? { transaction: createdTx } : {}) });
+  });
+
+  app.delete('/api/invoices/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.invoices.findIndex((inv) => inv.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    const invoice = store.invoices[idx];
+    if (!canManageFinanceLocal(req.authUser!, invoice.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to delete this invoice.' });
+      return;
+    }
+    store.invoices.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_deleted',
+      targetId: invoice.id,
+      detail: `Deleted invoice ${invoice.invoiceNumber}`,
       jurisdiction: 'GLOBAL',
     });
     saveStore(store);
@@ -3381,6 +3900,258 @@ async function startServer(): Promise<void> {
       action: 'finance_transaction_deleted',
       targetId: tx.id,
       detail: `Deleted ${tx.currency} ${tx.category} (${tx.transactionDate})`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // Invoice Management CRUD (Local Dev Parity)
+  app.get('/api/invoices', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const invoices = store.invoices
+      .filter((inv) => user.role === 'admin' || inv.memberId === user.id || canViewFinanceLocal(user, inv.groupCode))
+      .slice()
+      .sort((a, b) => b.issueDate.localeCompare(a.issueDate) || b.createdAt.localeCompare(a.createdAt));
+    res.json({ invoices });
+  });
+
+  app.post('/api/invoices', requireAuth(store), (req: AuthedRequest, res) => {
+    const b = req.body ?? {};
+    const existing = typeof b.id === 'string' && b.id.trim()
+      ? store.invoices.find((inv) => inv.id === b.id.trim()) ?? null
+      : null;
+    if (typeof b.id === 'string' && b.id.trim() && !existing) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    const rawGroupCode =
+      b.groupCode !== undefined
+        ? typeof b.groupCode === 'string' && b.groupCode.trim()
+          ? b.groupCode.trim()
+          : null
+        : existing?.groupCode ?? null;
+    if (!canManageFinanceLocal(req.authUser!, rawGroupCode) || (existing && !canManageFinanceLocal(req.authUser!, existing.groupCode))) {
+      res.status(403).json({ error: 'Administrator or group administrator privileges required.' });
+      return;
+    }
+    const memberId = typeof b.memberId === 'string' ? b.memberId.trim() : existing?.memberId || '';
+    const member = store.members.find((m) => m.id === memberId);
+    if (!member) {
+      res.status(400).json({ error: 'Selected member does not exist.' });
+      return;
+    }
+    const currency = b.currency ?? existing?.currency;
+    if (!isCurrencyCode(currency)) {
+      res.status(400).json({ error: 'Currency must be USD, KRW, or IDR.' });
+      return;
+    }
+    const issueDate = b.issueDate ?? existing?.issueDate;
+    const dueDate = b.dueDate ?? existing?.dueDate;
+    if (!isValidDateOnly(issueDate) || !isValidDateOnly(dueDate)) {
+      res.status(400).json({ error: 'Valid issue date and due date (YYYY-MM-DD) are required.' });
+      return;
+    }
+    const rawItems = Array.isArray(b.lineItems) ? b.lineItems : [];
+    const normalizedInputItems = rawItems
+      .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item: Record<string, unknown>, idx: number) => ({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `li-${idx + 1}`,
+        description: typeof item.description === 'string' ? item.description.trim().slice(0, 200) : '',
+        quantity: Number(item.quantity ?? 1),
+        unitPrice: Number(item.unitPrice ?? 0),
+      }))
+      .filter((item: { description: string; quantity: number }) => item.description.length > 0 && item.quantity > 0);
+    if (normalizedInputItems.length === 0) {
+      res.status(400).json({ error: 'At least one invoice line item with description is required.' });
+      return;
+    }
+    const totals = computeInvoiceTotals(
+      normalizedInputItems,
+      currency,
+      Number(b.discountAmount ?? 0),
+      Number(b.taxRate ?? 0)
+    );
+    const nextStatus = b.status !== undefined && isInvoiceStatus(b.status) ? b.status : existing?.status ?? 'draft';
+    const billTo: InvoiceBillToSnapshot = {
+      memberId: member.id,
+      fullName: member.fullName,
+      organization: member.organization,
+      title: member.title,
+      email: member.email,
+      phone: member.phone,
+      branchCode: member.branchCode,
+    };
+    const design = sanitizeDocumentDesign(
+      b.design && typeof b.design === 'object' ? (b.design as Partial<DocumentDesign>) : {},
+      existing?.design ?? DEFAULT_DOCUMENT_DESIGN
+    );
+    const paymentInstructions = typeof b.paymentInstructions === 'string' ? b.paymentInstructions.trim().slice(0, 1000) : '';
+    const notes = typeof b.notes === 'string' ? b.notes.trim().slice(0, 1000) : '';
+    const now = new Date().toISOString();
+
+    if (existing) {
+      existing.invoiceNumber =
+        typeof b.invoiceNumber === 'string' && b.invoiceNumber.trim()
+          ? b.invoiceNumber.trim().slice(0, 40)
+          : existing.invoiceNumber;
+      existing.groupCode = rawGroupCode;
+      existing.memberId = member.id;
+      existing.billTo = billTo;
+      existing.currency = currency;
+      existing.issueDate = issueDate;
+      existing.dueDate = dueDate;
+      existing.status = nextStatus;
+      existing.lineItems = totals.lineItems;
+      existing.subtotalAmount = totals.subtotalAmount;
+      existing.discountAmount = totals.discountAmount;
+      existing.taxRate = totals.taxRate;
+      existing.taxAmount = totals.taxAmount;
+      existing.totalAmount = totals.totalAmount;
+      existing.paymentInstructions = paymentInstructions;
+      existing.notes = notes;
+      existing.design = design;
+      existing.updatedAt = now;
+      addAudit(store, {
+        actorLoginId: req.authUser!.loginId,
+        action: 'invoice_updated',
+        targetId: existing.id,
+        detail: `Updated invoice ${existing.invoiceNumber} (${currency} ${totals.totalAmount}) for ${member.fullName}`,
+        jurisdiction: 'GLOBAL',
+      });
+      saveStore(store);
+      res.json({ invoice: existing });
+      return;
+    }
+
+    const invoiceNumber =
+      typeof b.invoiceNumber === 'string' && b.invoiceNumber.trim()
+        ? b.invoiceNumber.trim().slice(0, 40)
+        : generateInvoiceNumber(
+            rawGroupCode ?? member.branchCode,
+            store.invoices.map((i) => i.invoiceNumber),
+            issueDate
+          );
+    const invoice: Invoice = {
+      id: `inv-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      invoiceNumber,
+      groupCode: rawGroupCode,
+      memberId: member.id,
+      billTo,
+      currency,
+      issueDate,
+      dueDate,
+      status: nextStatus,
+      lineItems: totals.lineItems,
+      subtotalAmount: totals.subtotalAmount,
+      discountAmount: totals.discountAmount,
+      taxRate: totals.taxRate,
+      taxAmount: totals.taxAmount,
+      totalAmount: totals.totalAmount,
+      paymentInstructions,
+      notes,
+      design,
+      paidAt: null,
+      paidAccountId: null,
+      linkedTransactionId: null,
+      verificationToken: `invv-${crypto.randomBytes(6).toString('hex')}`,
+      createdBy: req.authUser!.loginId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.invoices.unshift(invoice);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_created',
+      targetId: invoice.id,
+      detail: `Created invoice ${invoice.invoiceNumber} (${currency} ${totals.totalAmount}) for ${member.fullName}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.status(201).json({ invoice });
+  });
+
+  app.post('/api/invoices/:id/status', requireAuth(store), (req: AuthedRequest, res) => {
+    const invoice = store.invoices.find((inv) => inv.id === req.params.id);
+    if (!invoice) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (!canManageFinanceLocal(req.authUser!, invoice.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to update this invoice.' });
+      return;
+    }
+    const b = req.body ?? {};
+    if (!isInvoiceStatus(b.status)) {
+      res.status(400).json({ error: 'Valid invoice status is required.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    let createdTx: FinanceTransaction | undefined;
+    if (b.status === 'paid') {
+      invoice.paidAt = invoice.paidAt || now;
+      const accountId = typeof b.accountId === 'string' && b.accountId.trim() ? b.accountId.trim() : null;
+      if (b.recordToFinance && accountId && !invoice.linkedTransactionId) {
+        const acc = store.financeAccounts.find((a) => a.id === accountId);
+        if (!acc) {
+          res.status(400).json({ error: 'Selected finance account does not exist.' });
+          return;
+        }
+        if (acc.currency !== invoice.currency) {
+          res.status(400).json({ error: `Account currency (${acc.currency}) must match invoice currency (${invoice.currency}).` });
+          return;
+        }
+        const tx: FinanceTransaction = {
+          id: `ftx-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          groupCode: acc.groupCode,
+          accountId: acc.id,
+          transactionDate: now.slice(0, 10),
+          category: '인보이스 수납',
+          description: `${invoice.invoiceNumber} · ${invoice.billTo.fullName} (${invoice.billTo.organization})`,
+          incomeAmount: invoice.totalAmount,
+          expenseAmount: 0,
+          currency: acc.currency,
+          referenceInvoiceId: invoice.id,
+          createdBy: req.authUser!.loginId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        store.financeTransactions.push(tx);
+        invoice.paidAccountId = acc.id;
+        invoice.linkedTransactionId = tx.id;
+        createdTx = tx;
+      }
+    }
+    invoice.status = b.status;
+    invoice.updatedAt = now;
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_status_updated',
+      targetId: invoice.id,
+      detail: `Changed invoice ${invoice.invoiceNumber} status to ${b.status}`,
+      jurisdiction: 'GLOBAL',
+    });
+    saveStore(store);
+    res.json({ invoice, ...(createdTx ? { transaction: createdTx } : {}) });
+  });
+
+  app.delete('/api/invoices/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const idx = store.invoices.findIndex((inv) => inv.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    const invoice = store.invoices[idx];
+    if (!canManageFinanceLocal(req.authUser!, invoice.groupCode)) {
+      res.status(403).json({ error: 'You do not have permission to delete this invoice.' });
+      return;
+    }
+    store.invoices.splice(idx, 1);
+    addAudit(store, {
+      actorLoginId: req.authUser!.loginId,
+      action: 'invoice_deleted',
+      targetId: invoice.id,
+      detail: `Deleted invoice ${invoice.invoiceNumber}`,
       jurisdiction: 'GLOBAL',
     });
     saveStore(store);

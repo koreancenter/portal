@@ -230,6 +230,71 @@ export interface FinanceSettlementBucket {
   byCategory: FinanceCategoryAggregate[];
 }
 
+export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'overdue' | 'void';
+
+export interface InvoiceLineItem {
+  id: string;
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  amount: number;
+}
+
+export interface InvoiceBillToSnapshot {
+  memberId: string;
+  fullName: string;
+  organization: string;
+  title: string;
+  email: string;
+  phone: string;
+  branchCode: string;
+}
+
+export interface Invoice {
+  id: string;
+  invoiceNumber: string;
+  groupCode: string | null;
+  memberId: string;
+  billTo: InvoiceBillToSnapshot;
+  currency: CurrencyCode;
+  issueDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  status: InvoiceStatus;
+  lineItems: InvoiceLineItem[];
+  subtotalAmount: number;
+  discountAmount: number;
+  taxRate: number; // percentage e.g. 10 for 10%
+  taxAmount: number;
+  totalAmount: number;
+  paymentInstructions: string;
+  notes: string;
+  design: DocumentDesign;
+  paidAt?: string | null;
+  paidAccountId?: string | null;
+  linkedTransactionId?: string | null;
+  verificationToken?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InvoiceInput {
+  id?: string;
+  invoiceNumber?: string;
+  groupCode?: string | null;
+  memberId: string;
+  currency: CurrencyCode;
+  issueDate: string;
+  dueDate: string;
+  status?: InvoiceStatus;
+  lineItems: Array<{ id?: string; description: string; quantity: number; unitPrice: number }>;
+  discountAmount?: number;
+  taxRate?: number;
+  paymentInstructions?: string;
+  notes?: string;
+  design: DocumentDesign;
+}
+
 export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
 export type DocumentDirection = 'outbound' | 'inbound';
 export type DocumentStatus =
@@ -516,6 +581,10 @@ export interface PrivacyAuditEntry {
     | 'finance_transaction_created'
     | 'finance_transaction_updated'
     | 'finance_transaction_deleted'
+    | 'invoice_created'
+    | 'invoice_updated'
+    | 'invoice_status_updated'
+    | 'invoice_deleted'
     | 'design_updated';
   targetId: string;
   detail: string;

@@ -17,6 +17,9 @@ import type {
   FinanceTransaction,
   FinanceTransactionInput,
   FinanceTransactionUpdateInput,
+  Invoice,
+  InvoiceInput,
+  InvoiceStatus,
   Member,
   MemberGroup,
   MemberUpdatePayload,
@@ -221,6 +224,32 @@ export const apiClient = {
   },
   deleteFinanceTransaction(id: string) {
     return apiFetch<{ ok: boolean }>(`/api/finance/transactions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  listInvoices() {
+    return apiFetch<{ invoices: Invoice[] }>('/api/invoices');
+  },
+  saveInvoice(input: InvoiceInput) {
+    return apiFetch<{ invoice: Invoice }>('/api/invoices', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateInvoiceStatus(
+    id: string,
+    payload: { status: InvoiceStatus; accountId?: string; recordToFinance?: boolean }
+  ) {
+    return apiFetch<{ invoice: Invoice; transaction?: FinanceTransaction }>(
+      `/api/invoices/${encodeURIComponent(id)}/status`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  deleteInvoice(id: string) {
+    return apiFetch<{ ok: boolean }>(`/api/invoices/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
   },

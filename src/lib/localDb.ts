@@ -3,6 +3,7 @@ import type {
   DocumentTemplate,
   FinanceAccount,
   FinanceTransaction,
+  Invoice,
   Locale,
   Member,
   MemberGroup,
@@ -14,7 +15,7 @@ import type {
 import type { ComposerAutosaveDraft } from '../utils/autosave';
 
 const DB_NAME = 'kcn_portal_local_v2';
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 let activeUserId: string | null = null;
 
 interface CachedScheduleEvent {
@@ -75,6 +76,9 @@ function openDb(preferences = false): Promise<IDBDatabase | null> {
       }
       if (!db.objectStoreNames.contains('financeTransactions')) {
         db.createObjectStore('financeTransactions', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('invoices')) {
+        db.createObjectStore('invoices', { keyPath: 'id' });
       }
       if (!preferences) {
         if (!db.objectStoreNames.contains('schedule_events')) {
@@ -316,6 +320,12 @@ export const localDb = {
   },
   async saveFinanceTransactions(transactions: FinanceTransaction[]): Promise<void> {
     await replaceStore('financeTransactions', transactions);
+  },
+  async getInvoices(): Promise<Invoice[]> {
+    return getAllFromStore<Invoice>('invoices');
+  },
+  async saveInvoices(invoices: Invoice[]): Promise<void> {
+    await replaceStore('invoices', invoices);
   },
   async getScheduleEvents(rangeKey: string): Promise<ScheduleEvent[] | null> {
     const db = await openDb();
