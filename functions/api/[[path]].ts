@@ -1154,6 +1154,95 @@ async function loadDesignLibrary(
   };
 }
 
+async function loadBootstrapDesignLibraries(
+  db: D1Database,
+  groupCodes: string[]
+): Promise<{
+  shared: DesignLibrary;
+  scoped: Record<string, DesignLibrary>;
+}> {
+  const [presetsRes, assetsRes, defaultRow, groupDefaultsRes] = await Promise.all([
+    db.prepare('SELECT * FROM design_section_presets ORDER BY updated_at DESC').all<Record<string, unknown>>(),
+    db.prepare('SELECT * FROM design_assets ORDER BY created_at DESC').all<Record<string, unknown>>(),
+    db.prepare("SELECT value FROM system_config WHERE key = 'default_document_design'").first<{ value: string }>(),
+    db.prepare('SELECT group_code, design_json FROM group_design_defaults').all<{ group_code: string; design_json: string }>(),
+  ]);
+
+  let allPresetRows = presetsRes.results;
+  if (allPresetRows.length === 0) {
+    const seedStatements = [...SEED_HEADER_PRESETS, ...SEED_FOOTER_PRESETS].map((preset) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO design_section_presets (
+            id, type, name, description, html, logo_asset_id, logo_url,
+            logo_position, logo_height_px, show_divider, is_default,
+            created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          preset.id,
+          preset.type,
+          preset.name,
+          preset.description,
+          preset.html,
+          preset.logoAssetId ?? null,
+          preset.logoUrl ?? null,
+          preset.logoPosition ?? 'left',
+          preset.logoHeightPx ?? (preset.type === 'header' ? 48 : 32),
+          preset.showDivider === false ? 0 : 1,
+          preset.isDefault ? 1 : 0,
+          preset.createdBy,
+          preset.createdAt,
+          preset.updatedAt
+        )
+    );
+    if (seedStatements.length > 0) {
+      await db.batch(seedStatements);
+      const reloaded = await db.prepare('SELECT * FROM design_section_presets ORDER BY updated_at DESC').all<Record<string, unknown>>();
+      allPresetRows = reloaded.results;
+    }
+  }
+
+  const allPresets = allPresetRows.map(rowToDesignPreset);
+  const allAssets = assetsRes.results.map(rowToDesignAsset);
+  const sharedDefaultDesign: DocumentDesign = defaultRow?.value
+    ? { ...DEFAULT_DOCUMENT_DESIGN, ...safeParseJson<Partial<DocumentDesign>>(defaultRow.value, {}) }
+    : { ...DEFAULT_DOCUMENT_DESIGN };
+
+  const groupDefaultsMap = new Map<string, Partial<DocumentDesign>>();
+  for (const row of groupDefaultsRes.results) {
+    if (row.group_code && row.design_json) {
+      groupDefaultsMap.set(row.group_code, safeParseJson<Partial<DocumentDesign>>(row.design_json, {}));
+    }
+  }
+
+  const sharedPresets = allPresets.filter((p) => !p.groupCode);
+  const sharedAssets = allAssets.filter((a) => !a.groupCode);
+  const shared: DesignLibrary = {
+    groupCode: null,
+    headerPresets: sharedPresets.filter((p) => p.type === 'header'),
+    footerPresets: sharedPresets.filter((p) => p.type === 'footer'),
+    assets: sharedAssets,
+    defaultDesign: sharedDefaultDesign,
+  };
+
+  const scoped: Record<string, DesignLibrary> = {};
+  for (const code of groupCodes) {
+    const groupPresets = allPresets.filter((p) => p.groupCode === code);
+    const groupAssets = allAssets.filter((a) => a.groupCode === code);
+    const override = groupDefaultsMap.get(code);
+    scoped[code] = {
+      groupCode: code,
+      headerPresets: groupPresets.filter((p) => p.type === 'header'),
+      footerPresets: groupPresets.filter((p) => p.type === 'footer'),
+      assets: groupAssets,
+      defaultDesign: override ? { ...sharedDefaultDesign, ...override } : sharedDefaultDesign,
+    };
+  }
+
+  return { shared, scoped };
+}
+
 async function designAssetsBelongToScope(
   db: D1Database,
   assetIds: Array<string | undefined>,
@@ -2039,12 +2128,11 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       : [...groupRoles]
           .filter(([, role]) => role === 'group_admin' || role === 'author')
           .map(([groupCode]) => groupCode);
-    const [visibleMembers, docs, tplRes, designLibrary, scopedDesignLibraries, auditLogs, notifications, announcements] = await Promise.all([
+    const [visibleMembers, docs, tplRes, designBundle, auditLogs, notifications, announcements] = await Promise.all([
       loadVisibleMembers(db, user),
       loadAllDocumentsScoped(db, user),
       db.prepare('SELECT * FROM document_templates ORDER BY created_at DESC').all(),
-      loadDesignLibrary(db),
-      Promise.all(designGroupCodes.map((groupCode) => loadDesignLibrary(db, groupCode, false))),
+      loadBootstrapDesignLibraries(db, designGroupCodes),
       loadScopedAuditLogs(db, user),
       loadUserNotifications(db, user.id),
       loadAnnouncements(db, user),
@@ -2061,10 +2149,8 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       members,
       documents: docs,
       templates: tplRes.results.map(rowToTemplate),
-      designLibrary,
-      designLibraries: Object.fromEntries(
-        scopedDesignLibraries.map((library) => [library.groupCode, library])
-      ),
+      designLibrary: designBundle.shared,
+      designLibraries: designBundle.scoped,
       auditLogs,
       notifications,
       announcements,

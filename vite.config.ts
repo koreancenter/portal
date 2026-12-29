@@ -155,6 +155,11 @@ export default defineConfig(() => {
                 priority: 30,
               },
               {
+                name: 'lucide-vendor',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 28,
+              },
+              {
                 name: 'tiptap-vendor',
                 test: /[\\/]node_modules[\\/](@tiptap|prosemirror-|orderedmap|rope-sequence|w3c-keyname|linkifyjs)[\\/]/,
                 priority: 25,
