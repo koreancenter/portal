@@ -55,7 +55,13 @@ export class WorkspaceErrorBoundary extends React.Component<
             </button>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                if (typeof caches !== 'undefined') {
+                  void caches.delete('lazy-app-chunks').finally(() => window.location.reload());
+                } else {
+                  window.location.reload();
+                }
+              }}
               className="rounded-lg bg-[var(--kcn-accent)] px-4 py-2 text-sm font-bold text-[var(--kcn-accent-fg)] hover:bg-[var(--kcn-accent-hover)] cursor-pointer"
             >
               새로고침

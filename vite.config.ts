@@ -57,22 +57,8 @@ export default defineConfig(() => {
             '**/index.es-*',
             '**/assets/aistudio/**',
           ],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//],
           runtimeCaching: [
-            {
-              urlPattern: /\/assets\/.*\.js$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'lazy-app-chunks',
-                expiration: {
-                  maxEntries: 60,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

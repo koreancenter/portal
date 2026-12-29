@@ -18,13 +18,43 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { WorkspaceErrorBoundary } from './components/WorkspaceErrorBoundary';
 import { WorkspaceSidebar, type WorkspaceNavItem, type WorkspaceTab } from './components/WorkspaceSidebar';
 
+const CHUNK_RELOAD_KEY = 'kcn-chunk-reload-ts';
+
+function isChunkLoadError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module')
+  );
+}
+
 function lazyWithRetry<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>
 ): React.LazyExoticComponent<T> {
   return lazy(() =>
-    factory().catch(async () => {
+    factory().catch(async (firstErr) => {
       await new Promise((resolve) => setTimeout(resolve, 250));
-      return factory();
+      try {
+        return await factory();
+      } catch (secondErr) {
+        if (isChunkLoadError(firstErr) || isChunkLoadError(secondErr)) {
+          try {
+            const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
+            if (!Number.isFinite(lastReload) || Date.now() - lastReload > 30_000) {
+              sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+              if (typeof caches !== 'undefined') {
+                await caches.delete('lazy-app-chunks').catch(() => {});
+              }
+              window.location.reload();
+              return new Promise<never>(() => {});
+            }
+          } catch {
+            // Fall through to ErrorBoundary if storage/reload is blocked
+          }
+        }
+        throw secondErr;
+      }
     })
   );
 }
