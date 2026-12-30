@@ -10,13 +10,17 @@ import {
   Palette,
   PenTool,
   Receipt,
+  Search,
   Shield,
   Users,
   Wallet,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
+import { CommandPalette } from './components/CommandPalette';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { ToastViewport, showToast } from './components/ui';
 import { WorkspaceErrorBoundary } from './components/WorkspaceErrorBoundary';
 import { WorkspaceSidebar, type WorkspaceNavItem, type WorkspaceTab } from './components/WorkspaceSidebar';
 
@@ -206,6 +210,7 @@ export default function App() {
   // Domain state (Local-First IndexedDB mirrored with Cloudflare D1/R2 API)
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => loadStoredActiveTab());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [members, setMembers] = useState<Member[]>([]);
   const [groups, setGroups] = useState<MemberGroup[]>(() =>
@@ -279,6 +284,18 @@ export default function App() {
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
+
+  // Global Ctrl+K / Cmd+K Quick Jump Command Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   const [editingDoc, setEditingDoc] = useState<OfficialDocument | null>(null);
   const [composerTemplate, setComposerTemplate] = useState<DocumentTemplate | null>(null);
@@ -874,6 +891,7 @@ export default function App() {
             setUser(authUser);
           }}
         />
+        <ToastViewport />
         <OfflineIndicator message={t.common.offlineNotice} />
       </>
     );
@@ -1057,11 +1075,23 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              aria-label={t.nav.quickJumpBtn}
+              className="inline-flex items-center gap-2 rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] px-2.5 py-1.5 text-xs text-[var(--kcn-text-muted)] hover:border-[var(--kcn-accent)] hover:text-[var(--kcn-text)] transition-colors cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">{t.nav.quickJumpBtn}</span>
+              <kbd className="hidden md:inline-block rounded border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface-alt)] px-1.5 py-0.5 font-mono text-[10px]">
+                Ctrl+K
+              </kbd>
+            </button>
             <PWAInstallButton label={t.common.installApp} compact />
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-6 lg:p-8 w-full mx-auto min-w-0 max-w-7xl">
+        <main className="flex-1 p-3 pb-20 sm:p-6 sm:pb-20 lg:p-8 lg:pb-8 w-full mx-auto min-w-0 max-w-7xl">
           <WorkspaceErrorBoundary resetKey={activeTab}>
             <Suspense
               fallback={
@@ -1353,7 +1383,10 @@ export default function App() {
                   setActiveTab('composer');
                 }}
                 onDeleteTemplate={handleDeleteTemplate}
-                onSyncNow={syncFromServer}
+                onSyncNow={async () => {
+                  await syncFromServer();
+                  showToast(t.nav.toastSynced, 'success');
+                }}
               />
             )}
             </Suspense>
@@ -1372,6 +1405,40 @@ export default function App() {
           }}
         />
       )}
+
+      <MobileBottomNav
+        t={t}
+        activeTab={activeTab}
+        unreadAnnouncementsCount={unreadAnnouncementsCount}
+        messengerUnreadCount={messengerUnreadCount}
+        pendingApprovalsCount={pendingApprovalsCount}
+        onSelectTab={handleSelectTab}
+        onOpenMore={() => setMobileMenuOpen(true)}
+      />
+
+      <CommandPalette
+        isOpen={commandPaletteOpen}
+        t={t}
+        locale={locale}
+        currentUserId={user.id}
+        navItems={navItems}
+        documents={documents}
+        members={members}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectTab={handleSelectTab}
+        onOpenDocument={(docId) => {
+          setSelectedDocId(docId);
+          saveStoredActiveTab('documents');
+          setActiveTab('documents');
+        }}
+        onStartDirectMessage={(memberId) => {
+          setPendingDmMemberId(memberId);
+          saveStoredActiveTab('messenger');
+          setActiveTab('messenger');
+        }}
+      />
+
+      <ToastViewport />
 
       <OfflineIndicator message={t.common.offlineNotice} />
     </div>
