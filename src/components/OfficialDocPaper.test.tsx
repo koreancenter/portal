@@ -4,7 +4,8 @@ import DOMPurify from 'dompurify';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DEFAULT_DOCUMENT_DESIGN } from '../data/seedData';
 import { TRANSLATIONS } from '../i18n/translations';
-import type { ApprovalStep, Locale } from '../types';
+import type { ApprovalStep, DesignLibrary, DocumentDesign, Locale } from '../types';
+import { applyFooterPresetToDesign, applyHeaderPresetToDesign, switchLayoutPresetDesign } from '../utils/designAssets';
 import { OfficialDocPaper } from './OfficialDocPaper';
 
 // The Node test environment has no DOM; these fixtures contain only trusted HTML.
@@ -267,4 +268,100 @@ test('kr-official, id-dinas, and kcn-standard headers honor custom header preset
   );
   assert.ok(kcnLogoOnly.includes('data:image/png;base64,CCCC'));
   assert.ok(!kcnLogoOnly.includes('FALLBACK_KCN_SUBTITLE'));
+});
+
+test('kr-official renders custom company-info footer while id-dinas omits footer and isolates preset bindings per standard', () => {
+  const krWithFooter = renderToStaticMarkup(
+    <OfficialDocPaper
+      {...props}
+      design={{
+        ...props.design,
+        layoutPreset: 'kr-official',
+        footerPresetId: 'kr-footer-company',
+        customFooterHtml: '<p style="font-size: 11px; line-height: 1.4">서울특별시 종로구 세종대로 100 · 02-1234-5678</p>',
+      }}
+      paper={TRANSLATIONS.ko.paper}
+    />
+  );
+  assert.ok(krWithFooter.includes('data-testid="custom-footer-section"'));
+  assert.ok(krWithFooter.includes('서울특별시 종로구 세종대로 100'));
+
+  const idWithFooterField = renderToStaticMarkup(
+    <OfficialDocPaper
+      {...props}
+      design={{
+        ...props.design,
+        layoutPreset: 'id-dinas',
+        footerPresetId: 'kr-footer-company',
+        customFooterHtml: '<p>SHOULD_NOT_RENDER_IN_ID_DINAS</p>',
+      }}
+      paper={TRANSLATIONS.id.paper}
+    />
+  );
+  assert.ok(!idWithFooterField.includes('SHOULD_NOT_RENDER_IN_ID_DINAS'));
+  assert.ok(!idWithFooterField.includes('data-testid="custom-footer-section"'));
+
+  const library: Pick<DesignLibrary, 'headerPresets' | 'footerPresets' | 'assets'> = {
+    headerPresets: [
+      {
+        id: 'hdr-kr',
+        type: 'header',
+        name: 'KR Header',
+        description: '',
+        html: '<p>KR Agency Only</p>',
+        createdBy: 'admin',
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+      {
+        id: 'hdr-id',
+        type: 'header',
+        name: 'ID Kop Surat',
+        description: '',
+        html: '<p>PT. KCI · Jl. Sudirman Jakarta</p>',
+        createdBy: 'admin',
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+    ],
+    footerPresets: [
+      {
+        id: 'ftr-kr',
+        type: 'footer',
+        name: 'KR Company Info Footer',
+        description: '',
+        html: '<p>서울 본부 · 02-0000-0000</p>',
+        createdBy: 'admin',
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+    ],
+    assets: [],
+  };
+
+  // Start in kr-official with KR header + KR company-info footer
+  let d: DocumentDesign = { ...props.design, layoutPreset: 'kr-official' };
+  d = applyHeaderPresetToDesign(d, library.headerPresets[0], library.assets);
+  d = applyFooterPresetToDesign(d, library.footerPresets[0], library.assets);
+  assert.equal(d.headerPresetId, 'hdr-kr');
+  assert.equal(d.footerPresetId, 'ftr-kr');
+
+  // Switch to id-dinas: KR header/footer must NOT leak into id-dinas
+  d = switchLayoutPresetDesign(d, 'id-dinas', library);
+  assert.equal(d.layoutPreset, 'id-dinas');
+  assert.equal(d.headerPresetId, undefined);
+  assert.equal(d.footerPresetId, undefined);
+
+  // Bind ID Kop Surat header; attempting to bind footer in id-dinas is ignored
+  d = applyHeaderPresetToDesign(d, library.headerPresets[1], library.assets);
+  d = applyFooterPresetToDesign(d, library.footerPresets[0], library.assets);
+  assert.equal(d.headerPresetId, 'hdr-id');
+  assert.equal(d.footerPresetId, undefined);
+
+  // Switch back to kr-official: KR header & KR footer are restored, ID Kop Surat does NOT leak
+  d = switchLayoutPresetDesign(d, 'kr-official', library);
+  assert.equal(d.headerPresetId, 'hdr-kr');
+  assert.equal(d.footerPresetId, 'ftr-kr');
+  assert.equal(d.presetBindings?.['id-dinas']?.headerPresetId, 'hdr-id');
+  assert.equal(d.presetBindings?.['id-dinas']?.footerPresetId, undefined);
 });

@@ -38,10 +38,13 @@ import type {
 } from '../types';
 import {
   applyBackgroundAssetToDesign,
+  applyFooterPresetToDesign,
+  applyHeaderPresetToDesign,
   applySealAssetToDesign,
   applySignatureAssetToDesign,
   normalizeLayoutPreset,
   readAndOptimizeImageFile,
+  switchLayoutPresetDesign,
 } from '../utils/designAssets';
 import { DesignSectionEditor, type DesignSectionEditorHandle } from './DesignSectionEditor';
 import { OfficialDocPaper } from './OfficialDocPaper';
@@ -140,19 +143,54 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   const [busy, setBusy] = useState(false);
 
   const [headerDraft, setHeaderDraft] = useState<PresetDraft>(() => {
+    const boundId =
+      designLibrary.defaultDesign.headerPresetId ||
+      designLibrary.defaultDesign.presetBindings?.[
+        normalizeLayoutPreset(designLibrary.defaultDesign.layoutPreset)
+      ]?.headerPresetId;
     const def =
-      designLibrary.headerPresets.find((p) => p.isDefault) || designLibrary.headerPresets[0];
+      (boundId ? designLibrary.headerPresets.find((p) => p.id === boundId) : undefined) ||
+      designLibrary.headerPresets.find((p) => p.isDefault) ||
+      designLibrary.headerPresets[0];
     return def ? presetToDraft(def) : createEmptyDraft('header');
   });
   const [footerDraft, setFooterDraft] = useState<PresetDraft>(() => {
+    const boundId =
+      designLibrary.defaultDesign.footerPresetId ||
+      designLibrary.defaultDesign.presetBindings?.[
+        normalizeLayoutPreset(designLibrary.defaultDesign.layoutPreset)
+      ]?.footerPresetId;
     const def =
-      designLibrary.footerPresets.find((p) => p.isDefault) || designLibrary.footerPresets[0];
+      (boundId ? designLibrary.footerPresets.find((p) => p.id === boundId) : undefined) ||
+      designLibrary.footerPresets.find((p) => p.isDefault) ||
+      designLibrary.footerPresets[0];
     return def ? presetToDraft(def) : createEmptyDraft('footer');
   });
 
   const [baseDesign, setBaseDesign] = useState<DocumentDesign>(() => ({
     ...designLibrary.defaultDesign,
   }));
+
+  const activeLayout = normalizeLayoutPreset(baseDesign.layoutPreset);
+  const isFooterDisabledForLayout = activeLayout === 'id-dinas';
+
+  const handleSwitchLayoutPreset = (nextLayout: DocumentLayoutPreset) => {
+    clearMessages();
+    const nextDesign = switchLayoutPresetDesign(baseDesign, nextLayout, designLibrary);
+    setBaseDesign(nextDesign);
+    const nextHeader = nextDesign.headerPresetId
+      ? designLibrary.headerPresets.find((p) => p.id === nextDesign.headerPresetId)
+      : undefined;
+    if (nextHeader) {
+      setHeaderDraft(presetToDraft(nextHeader));
+    }
+    const nextFooter = nextDesign.footerPresetId
+      ? designLibrary.footerPresets.find((p) => p.id === nextDesign.footerPresetId)
+      : undefined;
+    if (nextFooter) {
+      setFooterDraft(presetToDraft(nextFooter));
+    }
+  };
 
   const [assetName, setAssetName] = useState('');
   const [assetCategory, setAssetCategory] = useState<DesignAssetCategory>('logo');
@@ -202,22 +240,47 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   const livePreviewDesign = useMemo<DocumentDesign>(() => {
     const headerLogoAsset = designLibrary.assets.find((a) => a.id === headerDraft.logoAssetId);
     const footerLogoAsset = designLibrary.assets.find((a) => a.id === footerDraft.logoAssetId);
+    const useHeaderDraftLive =
+      (baseDesign.headerPresetId && baseDesign.headerPresetId === headerDraft.id) ||
+      (activeTab === 'headers' && !headerDraft.id);
+    const useFooterDraftLive =
+      !isFooterDisabledForLayout &&
+      ((baseDesign.footerPresetId && baseDesign.footerPresetId === footerDraft.id) ||
+        (activeTab === 'footers' && !footerDraft.id));
+
     return {
       ...baseDesign,
-      headerPresetId: headerDraft.id,
-      customHeaderHtml: headerDraft.html,
-      headerLogoUrl: headerLogoAsset?.dataUrl,
-      headerLogoPosition: headerDraft.logoPosition,
-      headerLogoHeightPx: headerDraft.logoHeightPx,
-      headerShowDivider: headerDraft.showDivider,
-      footerPresetId: footerDraft.id,
-      customFooterHtml: footerDraft.html,
-      footerLogoUrl: footerLogoAsset?.dataUrl,
-      footerLogoPosition: footerDraft.logoPosition,
-      footerLogoHeightPx: footerDraft.logoHeightPx,
-      footerShowDivider: footerDraft.showDivider,
+      ...(useHeaderDraftLive
+        ? {
+            headerPresetId: headerDraft.id,
+            customHeaderHtml: headerDraft.html,
+            headerLogoUrl: headerLogoAsset?.dataUrl,
+            headerLogoPosition: headerDraft.logoPosition,
+            headerLogoHeightPx: headerDraft.logoHeightPx,
+            headerShowDivider: headerDraft.showDivider,
+          }
+        : {}),
+      ...(isFooterDisabledForLayout
+        ? {
+            footerPresetId: undefined,
+            customFooterHtml: undefined,
+            footerLogoUrl: undefined,
+            footerLogoPosition: undefined,
+            footerLogoHeightPx: undefined,
+            footerShowDivider: undefined,
+          }
+        : useFooterDraftLive
+          ? {
+              footerPresetId: footerDraft.id,
+              customFooterHtml: footerDraft.html,
+              footerLogoUrl: footerLogoAsset?.dataUrl,
+              footerLogoPosition: footerDraft.logoPosition,
+              footerLogoHeightPx: footerDraft.logoHeightPx,
+              footerShowDivider: footerDraft.showDivider,
+            }
+          : {}),
     };
-  }, [baseDesign, headerDraft, footerDraft, designLibrary.assets]);
+  }, [baseDesign, headerDraft, footerDraft, designLibrary.assets, activeTab, isFooterDisabledForLayout]);
 
   const clearMessages = () => {
     setError('');
@@ -248,8 +311,12 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
       });
       if (draft.type === 'header') {
         setHeaderDraft(presetToDraft(saved));
+        setBaseDesign((prev) => applyHeaderPresetToDesign(prev, saved, designLibrary.assets));
       } else {
         setFooterDraft(presetToDraft(saved));
+        if (activeLayout !== 'id-dinas') {
+          setBaseDesign((prev) => applyFooterPresetToDesign(prev, saved, designLibrary.assets));
+        }
       }
       setFeedback(t.design.presetSavedNotice);
     } catch (err) {
@@ -411,8 +478,29 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     const editorRef = type === 'header' ? headerEditorRef : footerEditorRef;
     const newLabel = type === 'header' ? t.design.newHeaderBtn : t.design.newFooterBtn;
 
+    const standardGuidance =
+      activeLayout === 'kr-official'
+        ? type === 'header'
+          ? '한국 표준 시행문 — 헤더에는 기관명·로고만 배치하고, 회사 정보(주소·연락처)는 푸터에서 관리하세요.'
+          : '한국 표준 시행문 — 회사 정보(주소·전화·이메일·웹사이트)는 이 푸터 영역에 작성하며, 시행번호 아래에 출력됩니다.'
+        : activeLayout === 'id-dinas'
+          ? type === 'header'
+            ? '인도네시아 표준 (Surat Dinas) — 로고·기관명·주소·연락처 등 회사 정보 전체를 헤더(Kop Surat)에 작성하세요.'
+            : '인도네시아 표준 (Surat Dinas)에서는 푸터 회사 정보가 출력되지 않습니다. (서명·직인·Tembusan만 표시)'
+          : 'KCN 공용 표준 — 헤더와 푸터를 자유롭게 구성하며, 각 표준별로 독립된 프리셋이 저장됩니다.';
+
     return (
       <div className="space-y-4">
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+            activeLayout === 'id-dinas' && type === 'footer'
+              ? 'border-[var(--kcn-warn)]/40 bg-[var(--kcn-warn)]/10 text-[var(--kcn-text)]'
+              : 'border-[var(--kcn-border)] bg-[var(--kcn-surface-alt)] text-[var(--kcn-text-muted)]'
+          }`}
+        >
+          {standardGuidance}
+        </div>
+
         {/* Preset List */}
         <section className="rounded-xl border border-[var(--kcn-border)] bg-[var(--kcn-surface)] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -454,6 +542,15 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                     onClick={() => {
                       clearMessages();
                       setDraft(presetToDraft(preset));
+                      if (type === 'header') {
+                        setBaseDesign((prev) =>
+                          applyHeaderPresetToDesign(prev, preset, designLibrary.assets)
+                        );
+                      } else if (activeLayout !== 'id-dinas') {
+                        setBaseDesign((prev) =>
+                          applyFooterPresetToDesign(prev, preset, designLibrary.assets)
+                        );
+                      }
                     }}
                     className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
                   >
@@ -1281,12 +1378,9 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                     <Select
                       id="studio-layout-preset"
                       label={t.design.layoutPresetLabel}
-                      value={normalizeLayoutPreset(baseDesign.layoutPreset)}
+                      value={activeLayout}
                       onChange={(e) =>
-                        setBaseDesign({
-                          ...baseDesign,
-                          layoutPreset: normalizeLayoutPreset(e.target.value),
-                        })
+                        handleSwitchLayoutPreset(normalizeLayoutPreset(e.target.value))
                       }
                       options={[
                         { value: 'kcn-standard', label: t.design.layoutPresetKcn },
@@ -1472,12 +1566,9 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <Select
                 aria-label={t.design.layoutPresetLabel}
-                value={normalizeLayoutPreset(baseDesign.layoutPreset)}
+                value={activeLayout}
                 onChange={(e) =>
-                  setBaseDesign({
-                    ...baseDesign,
-                    layoutPreset: e.target.value as DocumentLayoutPreset,
-                  })
+                  handleSwitchLayoutPreset(e.target.value as DocumentLayoutPreset)
                 }
                 className="px-2.5 py-1.5 text-xs"
                 options={[
@@ -1489,14 +1580,26 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
               <select
                 aria-label={t.design.selectHeaderPreset}
-                value={headerDraft.id || ''}
+                value={baseDesign.headerPresetId || ''}
                 onChange={(e) => {
-                  const found = designLibrary.headerPresets.find((p) => p.id === e.target.value);
-                  if (found) setHeaderDraft(presetToDraft(found));
+                  const val = e.target.value;
+                  if (!val) {
+                    setBaseDesign((prev) =>
+                      applyHeaderPresetToDesign(prev, null, designLibrary.assets)
+                    );
+                  } else {
+                    const found = designLibrary.headerPresets.find((p) => p.id === val);
+                    if (found) {
+                      setHeaderDraft(presetToDraft(found));
+                      setBaseDesign((prev) =>
+                        applyHeaderPresetToDesign(prev, found, designLibrary.assets)
+                      );
+                    }
+                  }
                 }}
                 className="rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-2.5 py-1.5 text-xs text-[var(--kcn-text)]"
               >
-                {!headerDraft.id && <option value="">—</option>}
+                <option value="">{t.design.legacyHeaderOption}</option>
                 {designLibrary.headerPresets.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -1506,19 +1609,35 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
               <select
                 aria-label={t.design.selectFooterPreset}
-                value={footerDraft.id || ''}
+                disabled={isFooterDisabledForLayout}
+                value={isFooterDisabledForLayout ? '' : baseDesign.footerPresetId || ''}
                 onChange={(e) => {
-                  const found = designLibrary.footerPresets.find((p) => p.id === e.target.value);
-                  if (found) setFooterDraft(presetToDraft(found));
+                  const val = e.target.value;
+                  if (!val) {
+                    setBaseDesign((prev) =>
+                      applyFooterPresetToDesign(prev, null, designLibrary.assets)
+                    );
+                  } else {
+                    const found = designLibrary.footerPresets.find((p) => p.id === val);
+                    if (found) {
+                      setFooterDraft(presetToDraft(found));
+                      setBaseDesign((prev) =>
+                        applyFooterPresetToDesign(prev, found, designLibrary.assets)
+                      );
+                    }
+                  }
                 }}
-                className="rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-2.5 py-1.5 text-xs text-[var(--kcn-text)]"
+                className="rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] px-2.5 py-1.5 text-xs text-[var(--kcn-text)] disabled:opacity-50"
               >
-                {!footerDraft.id && <option value="">—</option>}
-                {designLibrary.footerPresets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
+                <option value="">
+                  {isFooterDisabledForLayout ? '푸터 미사용 (Surat Dinas)' : t.design.legacyFooterOption}
+                </option>
+                {!isFooterDisabledForLayout &&
+                  designLibrary.footerPresets.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
               </select>
             </div>
 

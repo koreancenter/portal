@@ -237,10 +237,10 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
   );
 
   const useCustomHeader =
-    Boolean(design.headerPresetId) || hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+    Boolean(design.headerPresetId) || hasMeaningfulSectionHtml(safeCustomHeaderHtml);
 
   if (useCustomHeader) {
-    const hasHtml = hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+    const hasHtml = hasMeaningfulSectionHtml(safeCustomHeaderHtml);
     return (
       <header
         className={`${design.headerShowDivider !== false ? 'border-b-2 border-neutral-900 pb-4' : 'pb-2'}`}
@@ -503,7 +503,7 @@ export const DocApprovalCompactLine: React.FC<{
   );
 };
 
-function hasMeaningfulHeaderHtml(html: string): boolean {
+export function hasMeaningfulSectionHtml(html: string): boolean {
   if (!html) return false;
   if (/<img\b/i.test(html)) return true;
   const textOnly = html
@@ -520,7 +520,7 @@ const DocCustomHeaderBlock: React.FC<{
   logoHeight: number;
   altText: string;
 }> = ({ safeHeaderLogoUrl, safeCustomHeaderHtml, logoPos, logoHeight, altText }) => {
-  const hasHtml = hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+  const hasHtml = hasMeaningfulSectionHtml(safeCustomHeaderHtml);
 
   if (logoPos === 'center' || !hasHtml) {
     const justifyClass =
@@ -590,7 +590,7 @@ export const DocKrOfficialHeader: React.FC<{
   const headerLogoPos = design.headerLogoPosition || 'center';
   const headerLogoHeight = Math.min(140, Math.max(20, design.headerLogoHeightPx ?? 48));
   const useCustomHeader =
-    Boolean(design.headerPresetId) || hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+    Boolean(design.headerPresetId) || hasMeaningfulSectionHtml(safeCustomHeaderHtml);
 
   if (useCustomHeader) {
     return (
@@ -647,7 +647,7 @@ export const DocKopSuratHeader: React.FC<{
   const headerLogoPos = design.headerLogoPosition || 'left';
   const headerLogoHeight = Math.min(140, Math.max(20, design.headerLogoHeightPx ?? 64));
   const useCustomHeader =
-    Boolean(design.headerPresetId) || hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+    Boolean(design.headerPresetId) || hasMeaningfulSectionHtml(safeCustomHeaderHtml);
 
   if (useCustomHeader) {
     return (
@@ -773,7 +773,11 @@ export const DocIdSignatureBlock: React.FC<{
   );
 };
 
-export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: TranslationDict['paper'] }> = ({ design, paper }) => {
+export const DocFooterSection: React.FC<{
+  design: DocumentDesign;
+  paper: TranslationDict['paper'];
+  hideTopDivider?: boolean;
+}> = ({ design, paper, hideTopDivider = false }) => {
   const safeCustomFooterHtml = useMemo(
     () => (design.customFooterHtml?.trim() ? sanitizeDocumentHtml(design.customFooterHtml) : ''),
     [design.customFooterHtml]
@@ -785,18 +789,31 @@ export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: Transla
 
   const footerLogoPos = design.footerLogoPosition || 'left';
   const footerLogoHeight = Math.min(120, Math.max(20, design.footerLogoHeightPx ?? 32));
+  const hasHtml = hasMeaningfulSectionHtml(safeCustomFooterHtml);
+  const useCustomFooter = Boolean(design.footerPresetId) || hasHtml;
 
-  if (safeCustomFooterHtml) {
+  if (useCustomFooter) {
     return (
       <div
+        data-testid="custom-footer-section"
         className={`${
-          design.footerShowDivider !== false ? 'border-t border-neutral-200 pt-3' : 'pt-1'
+          !hideTopDivider && design.footerShowDivider !== false
+            ? 'border-t border-neutral-200 pt-3'
+            : 'pt-1'
         } text-[11px] text-neutral-600`}
       >
-        {footerLogoPos === 'center' ? (
+        {footerLogoPos === 'center' || !hasHtml ? (
           <div className="space-y-2 text-center">
             {safeFooterLogoUrl && (
-              <div className="flex justify-center">
+              <div
+                className={`flex ${
+                  footerLogoPos === 'left'
+                    ? 'justify-start'
+                    : footerLogoPos === 'right'
+                      ? 'justify-end'
+                      : 'justify-center'
+                }`}
+              >
                 <img
                   src={safeFooterLogoUrl}
                   alt={design.organizationTitle || paper.footerLogo}
@@ -806,10 +823,12 @@ export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: Transla
                 />
               </div>
             )}
-            <div
-              className="doc-render-body doc-custom-section text-neutral-600"
-              dangerouslySetInnerHTML={{ __html: safeCustomFooterHtml }}
-            />
+            {hasHtml && (
+              <div
+                className="doc-render-body doc-custom-section text-neutral-600"
+                dangerouslySetInnerHTML={{ __html: safeCustomFooterHtml }}
+              />
+            )}
           </div>
         ) : (
           <div
@@ -823,7 +842,7 @@ export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: Transla
                 alt={design.organizationTitle || paper.footerLogo}
                 referrerPolicy="no-referrer"
                 style={{ height: `${footerLogoHeight}px`, width: 'auto' }}
-                className="shrink-0 object-contain max-w-[140px]"
+                className="shrink-0 object-contain max-w-[180px]"
               />
             )}
             <div
@@ -837,7 +856,11 @@ export const DocFooterSection: React.FC<{ design: DocumentDesign; paper: Transla
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500 border-t border-neutral-200 pt-3">
+    <div
+      className={`flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500 ${
+        hideTopDivider ? 'pt-1' : 'border-t border-neutral-200 pt-3'
+      }`}
+    >
       <span>{design.addressLine}</span>
       <span className="font-mono">{design.contactLine}</span>
     </div>

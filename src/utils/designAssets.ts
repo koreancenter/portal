@@ -2,9 +2,11 @@ import type {
   DesignAsset,
   DesignAssetCategory,
   DesignBackgroundFit,
+  DesignLibrary,
   DesignSectionPreset,
   DocumentDesign,
   DocumentLayoutPreset,
+  LayoutPresetSectionBinding,
 } from '../types';
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -87,9 +89,40 @@ export function sanitizeDocumentDesign(
         .map((label, index) => String(label).trim().slice(0, 24) || `${index + 1}`)
     : fallback.approvalBoxLabels;
 
+function sanitizePresetBindings(
+  raw: unknown
+): Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const source = raw as Record<string, unknown>;
+  const result: Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>> = {};
+  const keys: DocumentLayoutPreset[] = ['kcn-standard', 'kr-official', 'id-dinas'];
+  let hasAny = false;
+  for (const key of keys) {
+    const entry = source[key];
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const headerPresetId =
+      typeof obj.headerPresetId === 'string' && obj.headerPresetId.trim()
+        ? obj.headerPresetId.trim().slice(0, 80)
+        : undefined;
+    const footerPresetId =
+      key === 'id-dinas'
+        ? undefined
+        : typeof obj.footerPresetId === 'string' && obj.footerPresetId.trim()
+          ? obj.footerPresetId.trim().slice(0, 80)
+          : undefined;
+    if (headerPresetId || footerPresetId) {
+      result[key] = { headerPresetId, footerPresetId };
+      hasAny = true;
+    }
+  }
+  return hasAny ? result : undefined;
+}
+
   return {
     ...fallback,
     layoutPreset: normalizeLayoutPreset(b.layoutPreset ?? fallback.layoutPreset),
+    presetBindings: sanitizePresetBindings(b.presetBindings ?? fallback.presetBindings),
     headerStyle:
       b.headerStyle === 'diplomatic' || b.headerStyle === 'minimal'
         ? b.headerStyle
@@ -192,9 +225,19 @@ export function applyHeaderPresetToDesign(
   preset: DesignSectionPreset | null,
   assets: DesignAsset[]
 ): DocumentDesign {
+  const activeLayout = normalizeLayoutPreset(design.layoutPreset);
+  const prevBinding = design.presetBindings?.[activeLayout] ?? {};
+  const nextBindings: Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>> = {
+    ...(design.presetBindings ?? {}),
+    [activeLayout]: {
+      ...prevBinding,
+      headerPresetId: preset?.id,
+    },
+  };
   if (!preset) {
     return {
       ...design,
+      presetBindings: nextBindings,
       headerPresetId: undefined,
       customHeaderHtml: undefined,
       headerLogoUrl: undefined,
@@ -206,6 +249,7 @@ export function applyHeaderPresetToDesign(
   const logoUrl = resolveAssetUrl(preset.logoAssetId, preset.logoUrl, assets);
   return {
     ...design,
+    presetBindings: nextBindings,
     headerPresetId: preset.id,
     customHeaderHtml: preset.html,
     headerLogoUrl: logoUrl,
@@ -220,9 +264,19 @@ export function applyFooterPresetToDesign(
   preset: DesignSectionPreset | null,
   assets: DesignAsset[]
 ): DocumentDesign {
-  if (!preset) {
+  const activeLayout = normalizeLayoutPreset(design.layoutPreset);
+  const prevBinding = design.presetBindings?.[activeLayout] ?? {};
+  const nextBindings: Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>> = {
+    ...(design.presetBindings ?? {}),
+    [activeLayout]: {
+      ...prevBinding,
+      footerPresetId: activeLayout === 'id-dinas' ? undefined : preset?.id,
+    },
+  };
+  if (!preset || activeLayout === 'id-dinas') {
     return {
       ...design,
+      presetBindings: nextBindings,
       footerPresetId: undefined,
       customFooterHtml: undefined,
       footerLogoUrl: undefined,
@@ -234,6 +288,7 @@ export function applyFooterPresetToDesign(
   const logoUrl = resolveAssetUrl(preset.logoAssetId, preset.logoUrl, assets);
   return {
     ...design,
+    presetBindings: nextBindings,
     footerPresetId: preset.id,
     customFooterHtml: preset.html,
     footerLogoUrl: logoUrl,
@@ -241,6 +296,49 @@ export function applyFooterPresetToDesign(
     footerLogoHeightPx: preset.logoHeightPx ?? 32,
     footerShowDivider: preset.showDivider !== false,
   };
+}
+
+/**
+ * Switches between layout standards (kcn-standard, kr-official, id-dinas) while
+ * isolating each standard's bound header and footer presets so company info
+ * entered for one standard never leaks into another standard.
+ */
+export function switchLayoutPresetDesign(
+  design: DocumentDesign,
+  nextLayout: DocumentLayoutPreset,
+  library: Pick<DesignLibrary, 'headerPresets' | 'footerPresets' | 'assets'>
+): DocumentDesign {
+  const prevLayout = normalizeLayoutPreset(design.layoutPreset);
+  const normalizedNext = normalizeLayoutPreset(nextLayout);
+  if (prevLayout === normalizedNext) return design;
+
+  const updatedBindings: Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>> = {
+    ...(design.presetBindings ?? {}),
+    [prevLayout]: {
+      headerPresetId: design.headerPresetId,
+      footerPresetId: prevLayout === 'id-dinas' ? undefined : design.footerPresetId,
+    },
+  };
+
+  const targetBinding = updatedBindings[normalizedNext] ?? {};
+  const nextHeader = targetBinding.headerPresetId
+    ? library.headerPresets.find((p) => p.id === targetBinding.headerPresetId) ?? null
+    : null;
+  const nextFooter =
+    normalizedNext === 'id-dinas'
+      ? null
+      : targetBinding.footerPresetId
+        ? library.footerPresets.find((p) => p.id === targetBinding.footerPresetId) ?? null
+        : null;
+
+  let next: DocumentDesign = {
+    ...design,
+    layoutPreset: normalizedNext,
+    presetBindings: updatedBindings,
+  };
+  next = applyHeaderPresetToDesign(next, nextHeader, library.assets);
+  next = applyFooterPresetToDesign(next, nextFooter, library.assets);
+  return next;
 }
 
 export function applySealAssetToDesign(

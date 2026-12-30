@@ -25,3 +25,19 @@ test('computeA4PreviewLayout handles unmeasured zero dimensions safely', () => {
   assert.equal(initial.outerWidthPx, null);
   assert.equal(initial.outerHeightPx, null);
 });
+
+test('computeA4PreviewLayout supports explicit zoom levels and clamps bounds', () => {
+  const zoomIn = computeA4PreviewLayout(600, 1123, A4_LOGICAL_WIDTH_PX, 1, 1.25);
+  assert.equal(zoomIn.isScaled, true);
+  assert.equal(zoomIn.scale, 1.25);
+  assert.equal(zoomIn.outerWidthPx, Math.round(A4_LOGICAL_WIDTH_PX * 1.25));
+  assert.equal(zoomIn.outerHeightPx, Math.round(1123 * 1.25));
+
+  const zoom100 = computeA4PreviewLayout(600, 1123, A4_LOGICAL_WIDTH_PX, 1, 1);
+  assert.equal(zoom100.isScaled, false);
+  assert.equal(zoom100.scale, 1);
+  assert.equal(zoom100.outerWidthPx, A4_LOGICAL_WIDTH_PX);
+
+  const clampedLow = computeA4PreviewLayout(600, 1123, A4_LOGICAL_WIDTH_PX, 1, 0.1);
+  assert.equal(clampedLow.scale, 0.4);
+});

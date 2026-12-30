@@ -66,6 +66,22 @@ function sanitizeStyleValue(rawStyle: string): string | null {
     } else if (prop === 'color') {
       const color = normalizeSafeTextColor(val);
       if (color) safeParts.push(`color: ${color}`);
+    } else if (prop === 'font-size') {
+      const pxMatch = /^(\d{1,2}(?:\.\d{1,2})?)px$/i.exec(val);
+      const remMatch = /^(\d(?:\.\d{1,2})?)(rem|em)$/i.exec(val);
+      if (pxMatch) {
+        const num = Number(pxMatch[1]);
+        if (num >= 8 && num <= 72) safeParts.push(`font-size: ${pxMatch[1]}px`);
+      } else if (remMatch) {
+        const num = Number(remMatch[1]);
+        if (num >= 0.5 && num <= 4.5) safeParts.push(`font-size: ${remMatch[1]}${remMatch[2].toLowerCase()}`);
+      }
+    } else if (prop === 'line-height') {
+      const lhMatch = /^(\d(?:\.\d{1,2})?)$/.exec(val);
+      if (lhMatch) {
+        const num = Number(lhMatch[1]);
+        if (num >= 0.8 && num <= 3.0) safeParts.push(`line-height: ${lhMatch[1]}`);
+      }
     } else if (prop === 'margin-left' && /^(0(?:\.0+)?|(?:[1-9]|1[0-2])(?:\.[0-9]+)?)rem$/.test(val)) {
       safeParts.push(`margin-left: ${val}`);
     } else if (

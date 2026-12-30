@@ -1,7 +1,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useState } from 'react';
-import { mergeAttributes, Node } from '@tiptap/core';
+import { Extension, mergeAttributes, Node } from '@tiptap/core';
 import Placeholder from '@tiptap/extension-placeholder';
 import TextAlign from '@tiptap/extension-text-align';
+import { TextStyle } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
@@ -23,6 +24,57 @@ import type { TranslationDict } from '../i18n/translations';
 import type { DesignAsset, DocumentFontStyle } from '../types';
 import { isSafeDesignImageUrl } from '../utils/designAssets';
 import { getOfficialDocFontClass } from './OfficialDocChrome';
+
+const SECTION_FONT_SIZES = ['9px', '10px', '11px', '12px', '13px', '14px', '16px', '18px', '20px', '24px', '28px', '32px'] as const;
+const SECTION_LINE_HEIGHTS = ['1.0', '1.15', '1.25', '1.4', '1.5', '1.75', '2.0'] as const;
+
+const SectionFontSize = Extension.create({
+  name: 'sectionFontSize',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['textStyle'],
+        attributes: {
+          fontSize: {
+            default: null,
+            parseHTML: (el) => {
+              const raw = el.style?.fontSize?.trim();
+              return raw || null;
+            },
+            renderHTML: (attrs) => {
+              if (!attrs.fontSize) return {};
+              return { style: `font-size: ${attrs.fontSize}` };
+            },
+          },
+        },
+      },
+    ];
+  },
+});
+
+const SectionLineHeight = Extension.create({
+  name: 'sectionLineHeight',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['paragraph', 'heading'],
+        attributes: {
+          lineHeight: {
+            default: null,
+            parseHTML: (el) => {
+              const raw = el.style?.lineHeight?.trim();
+              return raw || null;
+            },
+            renderHTML: (attrs) => {
+              if (!attrs.lineHeight) return {};
+              return { style: `line-height: ${attrs.lineHeight}` };
+            },
+          },
+        },
+      },
+    ];
+  },
+});
 
 const DesignInlineImage = Node.create({
   name: 'designImage',
@@ -112,6 +164,9 @@ export const DesignSectionEditor = forwardRef<DesignSectionEditorHandle, DesignS
         StarterKit.configure({
           heading: { levels: [1, 2, 3] },
         }),
+        TextStyle,
+        SectionFontSize,
+        SectionLineHeight,
         TextAlign.configure({
           types: ['heading', 'paragraph'],
         }),
@@ -227,6 +282,55 @@ export const DesignSectionEditor = forwardRef<DesignSectionEditorHandle, DesignS
           >
             <Heading3 className="w-3.5 h-3.5" />
           </button>
+
+          <span className="h-3.5 w-px bg-[var(--kcn-border)] mx-1" aria-hidden="true" />
+
+          {/* Font Size */}
+          <select
+            aria-label="글자 크기"
+            title="글자 크기"
+            value={(editor.getAttributes('textStyle').fontSize as string) || ''}
+            onChange={(e) => {
+              const size = e.target.value;
+              if (!size) {
+                editor.chain().focus().setMark('textStyle', { fontSize: null }).removeEmptyTextStyle().run();
+              } else {
+                editor.chain().focus().setMark('textStyle', { fontSize: size }).run();
+              }
+            }}
+            className="h-7 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-surface)] px-1.5 text-[11px] font-mono text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)] cursor-pointer"
+          >
+            <option value="">크기</option>
+            {SECTION_FONT_SIZES.map((sz) => (
+              <option key={sz} value={sz}>
+                {sz}
+              </option>
+            ))}
+          </select>
+
+          {/* Line Height */}
+          <select
+            aria-label="행간"
+            title="행간"
+            value={
+              (editor.getAttributes('paragraph').lineHeight as string) ||
+              (editor.getAttributes('heading').lineHeight as string) ||
+              ''
+            }
+            onChange={(e) => {
+              const lh = e.target.value || null;
+              const blockType = editor.isActive('heading') ? 'heading' : 'paragraph';
+              editor.chain().focus().updateAttributes(blockType, { lineHeight: lh }).run();
+            }}
+            className="h-7 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-surface)] px-1.5 text-[11px] font-mono text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)] cursor-pointer"
+          >
+            <option value="">행간</option>
+            {SECTION_LINE_HEIGHTS.map((lh) => (
+              <option key={lh} value={lh}>
+                {lh}
+              </option>
+            ))}
+          </select>
 
           <span className="h-3.5 w-px bg-[var(--kcn-border)] mx-1" aria-hidden="true" />
 

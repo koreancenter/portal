@@ -457,8 +457,14 @@ export interface DesignSectionPreset {
 
 export type DocumentLayoutPreset = 'kcn-standard' | 'kr-official' | 'id-dinas';
 
+export interface LayoutPresetSectionBinding {
+  headerPresetId?: string;
+  footerPresetId?: string;
+}
+
 export interface DocumentDesign {
   layoutPreset?: DocumentLayoutPreset;
+  presetBindings?: Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>>;
   headerStyle: DocumentHeaderStyle;
   fontStyle: DocumentFontStyle;
   organizationTitle: string;

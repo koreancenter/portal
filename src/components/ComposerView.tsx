@@ -52,6 +52,7 @@ import {
   applyHeaderPresetToDesign,
   applySealAssetToDesign,
   normalizeLayoutPreset,
+  switchLayoutPresetDesign,
 } from '../utils/designAssets';
 import { generateOfficialDocNumber, normalizeTags } from '../utils/docNumber';
 import { DOCUMENT_LANGUAGES, getDocumentLanguages } from '../utils/documentLanguages';
@@ -962,10 +963,13 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               aria-label={t.design.layoutPresetLabel}
               value={normalizeLayoutPreset(design.layoutPreset)}
               onChange={(e) =>
-                setDesign((prev) => ({
-                  ...prev,
-                  layoutPreset: e.target.value as DocumentLayoutPreset,
-                }))
+                setDesign((prev) =>
+                  switchLayoutPresetDesign(
+                    prev,
+                    e.target.value as DocumentLayoutPreset,
+                    designLibrary
+                  )
+                )
               }
               className="rounded-lg border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2.5 py-1.5 text-xs"
               options={[
@@ -1013,7 +1017,12 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             </label>
             <select
               aria-label={t.design.selectFooterPreset}
-              value={design.footerPresetId || ''}
+              disabled={normalizeLayoutPreset(design.layoutPreset) === 'id-dinas'}
+              value={
+                normalizeLayoutPreset(design.layoutPreset) === 'id-dinas'
+                  ? ''
+                  : design.footerPresetId || ''
+              }
               onChange={(e) => {
                 const val = e.target.value;
                 if (!val) {
@@ -1025,14 +1034,19 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   }
                 }
               }}
-              className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2.5 py-1.5 text-xs text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)]"
+              className="w-full rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] px-2.5 py-1.5 text-xs text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)] disabled:opacity-50"
             >
-              <option value="">{t.design.legacyFooterOption}</option>
-              {designLibrary.footerPresets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+              <option value="">
+                {normalizeLayoutPreset(design.layoutPreset) === 'id-dinas'
+                  ? '푸터 미사용 (Surat Dinas)'
+                  : t.design.legacyFooterOption}
+              </option>
+              {normalizeLayoutPreset(design.layoutPreset) !== 'id-dinas' &&
+                designLibrary.footerPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
             </select>
           </div>
 

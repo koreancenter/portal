@@ -193,17 +193,14 @@ export const OfficialDocPaper: React.FC<OfficialDocPaperProps> = ({
 
             {verificationBlock}
 
-            <div className="border-t-2 border-neutral-900 pt-2.5 text-[11px] text-neutral-700 space-y-1">
+            <div className="border-t-2 border-neutral-900 pt-2.5 text-[11px] text-neutral-700 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums">
                 <span>
                   {paper.krEnforcement} {docNumber} ({dateDisplay})
                 </span>
                 <span className="text-neutral-500">{paper[securityLevel]}</span>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-neutral-500">
-                <span>{design.addressLine}</span>
-                <span className="font-mono">{design.contactLine}</span>
-              </div>
+              <DocFooterSection design={design} paper={paper} hideTopDivider />
             </div>
           </footer>
         </div>
