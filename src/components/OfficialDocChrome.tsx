@@ -236,15 +236,27 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
     />
   );
 
-  if (safeCustomHeaderHtml) {
+  const useCustomHeader =
+    Boolean(design.headerPresetId) || hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+
+  if (useCustomHeader) {
+    const hasHtml = hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
     return (
       <header
         className={`${design.headerShowDivider !== false ? 'border-b-2 border-neutral-900 pb-4' : 'pb-2'}`}
       >
-        {headerLogoPos === 'center' ? (
+        {headerLogoPos === 'center' || !hasHtml ? (
           <div className="space-y-2.5">
             {safeHeaderLogoUrl && (
-              <div className="flex justify-center">
+              <div
+                className={`flex ${
+                  headerLogoPos === 'left'
+                    ? 'justify-start'
+                    : headerLogoPos === 'right'
+                      ? 'justify-end'
+                      : 'justify-center'
+                }`}
+              >
                 <img
                   src={safeHeaderLogoUrl}
                   alt={design.organizationTitle || paper.logo}
@@ -254,10 +266,12 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
                 />
               </div>
             )}
-            <div
-              className="doc-render-body doc-custom-section text-neutral-950"
-              dangerouslySetInnerHTML={{ __html: safeCustomHeaderHtml }}
-            />
+            {hasHtml && (
+              <div
+                className="doc-render-body doc-custom-section text-neutral-950"
+                dangerouslySetInnerHTML={{ __html: safeCustomHeaderHtml }}
+              />
+            )}
             {approvalNode && (
               <div className="flex justify-end pt-1">{approvalNode}</div>
             )}
@@ -275,7 +289,7 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
                   alt={design.organizationTitle || paper.logo}
                   referrerPolicy="no-referrer"
                   style={{ height: `${headerLogoHeight}px`, width: 'auto' }}
-                  className="shrink-0 object-contain max-w-[180px]"
+                  className="shrink-0 object-contain max-w-[220px]"
                 />
               )}
               <div
@@ -489,15 +503,111 @@ export const DocApprovalCompactLine: React.FC<{
   );
 };
 
+function hasMeaningfulHeaderHtml(html: string): boolean {
+  if (!html) return false;
+  if (/<img\b/i.test(html)) return true;
+  const textOnly = html
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+  return textOnly.length > 0;
+}
+
+const DocCustomHeaderBlock: React.FC<{
+  safeHeaderLogoUrl?: string;
+  safeCustomHeaderHtml: string;
+  logoPos: 'left' | 'center' | 'right';
+  logoHeight: number;
+  altText: string;
+}> = ({ safeHeaderLogoUrl, safeCustomHeaderHtml, logoPos, logoHeight, altText }) => {
+  const hasHtml = hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+
+  if (logoPos === 'center' || !hasHtml) {
+    const justifyClass =
+      logoPos === 'left'
+        ? 'justify-start'
+        : logoPos === 'right'
+          ? 'justify-end'
+          : 'justify-center';
+    return (
+      <div className="space-y-2">
+        {safeHeaderLogoUrl && (
+          <div className={`flex ${justifyClass}`}>
+            <img
+              src={safeHeaderLogoUrl}
+              alt={altText}
+              referrerPolicy="no-referrer"
+              style={{ height: `${logoHeight}px`, width: 'auto' }}
+              className="object-contain max-w-full"
+            />
+          </div>
+        )}
+        {hasHtml && (
+          <div
+            className="doc-render-body doc-custom-section text-neutral-950"
+            dangerouslySetInnerHTML={{ __html: safeCustomHeaderHtml }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`flex items-center gap-4 min-w-0 ${
+        logoPos === 'right' ? 'flex-row-reverse justify-between' : ''
+      }`}
+    >
+      {safeHeaderLogoUrl && (
+        <img
+          src={safeHeaderLogoUrl}
+          alt={altText}
+          referrerPolicy="no-referrer"
+          style={{ height: `${logoHeight}px`, width: 'auto' }}
+          className="shrink-0 object-contain max-w-[220px]"
+        />
+      )}
+      <div
+        className="doc-render-body doc-custom-section min-w-0 flex-1 text-neutral-950"
+        dangerouslySetInnerHTML={{ __html: safeCustomHeaderHtml }}
+      />
+    </div>
+  );
+};
+
 export const DocKrOfficialHeader: React.FC<{
   design: DocumentDesign;
   paper: TranslationDict['paper'];
 }> = ({ design, paper }) => {
+  const safeCustomHeaderHtml = useMemo(
+    () => (design.customHeaderHtml?.trim() ? sanitizeDocumentHtml(design.customHeaderHtml) : ''),
+    [design.customHeaderHtml]
+  );
   const safeHeaderLogoUrl = useMemo(
     () => (isSafeDesignImageUrl(design.headerLogoUrl) ? design.headerLogoUrl : undefined),
     [design.headerLogoUrl]
   );
-  const headerLogoHeight = Math.min(96, Math.max(20, design.headerLogoHeightPx ?? 40));
+  const headerLogoPos = design.headerLogoPosition || 'center';
+  const headerLogoHeight = Math.min(140, Math.max(20, design.headerLogoHeightPx ?? 48));
+  const useCustomHeader =
+    Boolean(design.headerPresetId) || hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+
+  if (useCustomHeader) {
+    return (
+      <header
+        data-testid="kr-official-custom-header"
+        className={`${design.headerShowDivider === true ? 'border-b border-neutral-300 pb-3' : 'pb-2'}`}
+      >
+        <DocCustomHeaderBlock
+          safeHeaderLogoUrl={safeHeaderLogoUrl}
+          safeCustomHeaderHtml={safeCustomHeaderHtml}
+          logoPos={headerLogoPos}
+          logoHeight={headerLogoHeight}
+          altText={design.organizationTitle || paper.logo}
+        />
+      </header>
+    );
+  }
 
   return (
     <header className="text-center pb-2 space-y-1">
@@ -526,11 +636,40 @@ export const DocKopSuratHeader: React.FC<{
   design: DocumentDesign;
   paper: TranslationDict['paper'];
 }> = ({ design, paper }) => {
+  const safeCustomHeaderHtml = useMemo(
+    () => (design.customHeaderHtml?.trim() ? sanitizeDocumentHtml(design.customHeaderHtml) : ''),
+    [design.customHeaderHtml]
+  );
   const safeHeaderLogoUrl = useMemo(
     () => (isSafeDesignImageUrl(design.headerLogoUrl) ? design.headerLogoUrl : undefined),
     [design.headerLogoUrl]
   );
-  const headerLogoHeight = Math.min(100, Math.max(32, design.headerLogoHeightPx ?? 64));
+  const headerLogoPos = design.headerLogoPosition || 'left';
+  const headerLogoHeight = Math.min(140, Math.max(20, design.headerLogoHeightPx ?? 64));
+  const useCustomHeader =
+    Boolean(design.headerPresetId) || hasMeaningfulHeaderHtml(safeCustomHeaderHtml);
+
+  if (useCustomHeader) {
+    return (
+      <header data-testid="id-kop-surat-header" className="pb-1">
+        <div className="pb-2.5">
+          <DocCustomHeaderBlock
+            safeHeaderLogoUrl={safeHeaderLogoUrl}
+            safeCustomHeaderHtml={safeCustomHeaderHtml}
+            logoPos={headerLogoPos}
+            logoHeight={headerLogoHeight}
+            altText={design.organizationTitle || paper.logo}
+          />
+        </div>
+        {design.headerShowDivider !== false && (
+          <>
+            <div aria-hidden="true" className="border-t-[3px] border-neutral-900" />
+            <div aria-hidden="true" className="mt-[2px] border-t border-neutral-900" />
+          </>
+        )}
+      </header>
+    );
+  }
 
   return (
     <header data-testid="id-kop-surat-header" className="pb-1">
@@ -541,7 +680,7 @@ export const DocKopSuratHeader: React.FC<{
             alt={design.organizationTitle || paper.logo}
             referrerPolicy="no-referrer"
             style={{ height: `${headerLogoHeight}px`, width: 'auto' }}
-            className="shrink-0 object-contain max-w-[110px]"
+            className="shrink-0 object-contain max-w-[140px]"
           />
         )}
         <div className="flex-1 min-w-0 text-center space-y-0.5">
