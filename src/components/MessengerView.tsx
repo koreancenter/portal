@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   BellOff,
   BellRing,
@@ -774,10 +775,14 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         </div>
       )}
 
-      {/* 3-Pane Messenger Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[640px]">
+      {/* 3-Pane Messenger Workspace (Mobile: single-pane switch; Desktop: 3-pane) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[600px]">
         {/* LEFT PANE: Conversations List */}
-        <div className="lg:col-span-3 flex flex-col rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] overflow-hidden max-h-[72vh]">
+        <div
+          className={`${
+            activeRoomId ? 'hidden lg:flex' : 'flex'
+          } lg:col-span-3 flex-col rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] overflow-hidden max-h-[72vh]`}
+        >
           <div className="p-3 border-b border-[var(--kcn-border)] space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold">{m.roomsHeading}</span>
@@ -851,8 +856,10 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         {/* CENTER PANE: Active Chat Thread */}
         <div
           className={`${
+            activeRoomId ? 'flex' : 'hidden lg:flex'
+          } ${
             showMembersPanel ? 'lg:col-span-6' : 'lg:col-span-9'
-          } flex flex-col rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] overflow-hidden max-h-[72vh]`}
+          } flex-col rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] overflow-hidden max-h-[72vh]`}
         >
           {!activeRoom ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-sm text-[var(--kcn-text-muted)] gap-3">
@@ -863,20 +870,30 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
             <>
               {/* Room Header */}
               <div className="px-4 py-3 border-b border-[var(--kcn-border)] flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold truncate">
-                      {getRoomDisplayTitle(activeRoom)}
-                    </h2>
-                    <Badge variant="default">
-                      {roomMembers.length} {m.memberCountSuffix}
-                    </Badge>
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    aria-label={m.roomsHeading}
+                    onClick={() => setActiveRoomId(null)}
+                    className="lg:hidden p-1.5 -ml-1 rounded-md text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] cursor-pointer shrink-0"
+                  >
+                    <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base font-bold truncate">
+                        {getRoomDisplayTitle(activeRoom)}
+                      </h2>
+                      <Badge variant="default">
+                        {roomMembers.length} {m.memberCountSuffix}
+                      </Badge>
+                    </div>
+                    {activeRoom.description && (
+                      <p className="text-xs text-[var(--kcn-text-muted)] truncate mt-0.5">
+                        {activeRoom.description}
+                      </p>
+                    )}
                   </div>
-                  {activeRoom.description && (
-                    <p className="text-xs text-[var(--kcn-text-muted)] truncate mt-0.5">
-                      {activeRoom.description}
-                    </p>
-                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">

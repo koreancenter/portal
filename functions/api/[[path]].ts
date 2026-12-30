@@ -3506,7 +3506,23 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const body = await readJsonObject(request);
     if (!body) return json({ error: 'Message payload must be a JSON object.' }, 400);
     const textBody = typeof body.body === 'string' ? body.body.trim().slice(0, 4000) : '';
-    const attachments = Array.isArray(body.attachments) ? (body.attachments as ChatMessageAttachment[]) : [];
+    const rawAttachments = Array.isArray(body.attachments) ? (body.attachments as ChatMessageAttachment[]) : [];
+    const attachments: ChatMessageAttachment[] = [];
+    for (const att of rawAttachments.slice(0, 10)) {
+      if (!att || typeof att !== 'object') continue;
+      if (att.kind === 'image' && typeof att.key === 'string') {
+        const owned = await db
+          .prepare('SELECT room_id FROM chat_attachment_ownership WHERE r2_key = ?')
+          .bind(att.key)
+          .first<{ room_id: string }>();
+        if (!owned || owned.room_id !== roomId) {
+          return json({ error: 'Attached image does not belong to this chat room.' }, 403);
+        }
+        attachments.push(att);
+      } else if (att.kind === 'entity_link' && att.ref && typeof att.ref.id === 'string') {
+        attachments.push(att);
+      }
+    }
     if (!textBody && attachments.length === 0) {
       return json({ error: 'Message body or attachment is required.' }, 400);
     }

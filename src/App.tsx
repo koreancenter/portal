@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
-import { CommandPalette } from './components/CommandPalette';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ToastViewport, showToast } from './components/ui';
@@ -100,6 +99,9 @@ const InvoicesView = lazyWithRetry(() =>
 );
 const MessengerView = lazyWithRetry(() =>
   import('./components/MessengerView').then((m) => ({ default: m.MessengerView }))
+);
+const CommandPalette = lazyWithRetry(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
 );
 const ShareDocViewer = lazyWithRetry(() =>
   import('./components/ShareDocViewer').then((m) => ({ default: m.ShareDocViewer }))
@@ -1416,27 +1418,31 @@ export default function App() {
         onOpenMore={() => setMobileMenuOpen(true)}
       />
 
-      <CommandPalette
-        isOpen={commandPaletteOpen}
-        t={t}
-        locale={locale}
-        currentUserId={user.id}
-        navItems={navItems}
-        documents={documents}
-        members={members}
-        onClose={() => setCommandPaletteOpen(false)}
-        onSelectTab={handleSelectTab}
-        onOpenDocument={(docId) => {
-          setSelectedDocId(docId);
-          saveStoredActiveTab('documents');
-          setActiveTab('documents');
-        }}
-        onStartDirectMessage={(memberId) => {
-          setPendingDmMemberId(memberId);
-          saveStoredActiveTab('messenger');
-          setActiveTab('messenger');
-        }}
-      />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            isOpen={commandPaletteOpen}
+            t={t}
+            locale={locale}
+            currentUserId={user.id}
+            navItems={navItems}
+            documents={documents}
+            members={members}
+            onClose={() => setCommandPaletteOpen(false)}
+            onSelectTab={handleSelectTab}
+            onOpenDocument={(docId) => {
+              setSelectedDocId(docId);
+              saveStoredActiveTab('documents');
+              setActiveTab('documents');
+            }}
+            onStartDirectMessage={(memberId) => {
+              setPendingDmMemberId(memberId);
+              saveStoredActiveTab('messenger');
+              setActiveTab('messenger');
+            }}
+          />
+        </Suspense>
+      )}
 
       <ToastViewport />
 

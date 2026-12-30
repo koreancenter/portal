@@ -63,6 +63,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
               )}
               <button
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   onSelectTab(item.id);
                   if (isMobile) onCloseMobile();
