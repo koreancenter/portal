@@ -1,50 +1,122 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CalendarDays,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
+  FileText,
+  ImagePlus,
+  Link2,
   LogOut,
   MessageSquare,
   Pencil,
   Plus,
+  Receipt,
   Send,
   ShieldCheck,
   Smile,
   Trash2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import { apiClient } from '../lib/apiClient';
 import type {
   AuthUser,
+  ChatEntityRef,
   ChatMessage,
+  ChatMessageAttachment,
   ChatRoom,
   ChatRoomMember,
   GroupMembership,
+  Invoice,
+  Locale,
   Member,
   MemberGroup,
   MessengerManager,
+  OfficialDocument,
+  ScheduleEvent,
 } from '../types';
 import {
   canManageMeetingRooms,
   computeMessageReadStatus,
+  extractTrailingSlashQuery,
   groupMembersByBranch,
   QUICK_REACTION_EMOJIS,
 } from '../utils/messenger';
+import { SlashEntityPicker } from './SlashEntityPicker';
 import { Badge, Button, Input, Modal, PageHeader, Select } from './ui';
 
 interface MessengerViewProps {
   t: TranslationDict;
+  locale: Locale;
   currentUser: AuthUser;
   members: Member[];
   groups: MemberGroup[];
   groupMemberships: GroupMembership[];
+  documents: OfficialDocument[];
   pendingDmMemberId?: string | null;
   onConsumePendingDm?: () => void;
   onUnreadCountChange?: (totalUnread: number) => void;
+  onNavigateEntity?: (ref: ChatEntityRef) => void;
 }
+
+const ChatImageThumb: React.FC<{
+  r2Key: string;
+  fileName: string;
+  onOpenLightbox: (src: string, title: string) => void;
+}> = ({ r2Key, fileName, onOpenLightbox }) => {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let url: string | null = null;
+    let cancelled = false;
+    apiClient
+      .downloadChatImage(r2Key)
+      .then((blob) => {
+        if (cancelled) return;
+        url = URL.createObjectURL(blob);
+        setSrc(url);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [r2Key]);
+
+  if (failed) {
+    return (
+      <div className="rounded border border-black/20 px-2.5 py-1.5 text-xs opacity-75">
+        🖼️ {fileName}
+      </div>
+    );
+  }
+  if (!src) {
+    return (
+      <div className="h-32 w-44 animate-pulse rounded-lg bg-black/15" />
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenLightbox(src, fileName)}
+      className="block overflow-hidden rounded-lg border border-black/15 hover:opacity-95 cursor-pointer"
+    >
+      <img
+        src={src}
+        alt={fileName}
+        className="max-h-52 max-w-[260px] object-cover"
+      />
+    </button>
+  );
+};
 
 function formatShortTime(iso?: string | null): string {
   if (!iso) return '';
@@ -55,13 +127,16 @@ function formatShortTime(iso?: string | null): string {
 
 export const MessengerView: React.FC<MessengerViewProps> = ({
   t,
+  locale,
   currentUser,
   members,
   groups,
   groupMemberships,
+  documents,
   pendingDmMemberId,
   onConsumePendingDm,
   onUnreadCountChange,
+  onNavigateEntity,
 }) => {
   const m = t.messenger;
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
@@ -80,11 +155,20 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
 
   // Composer
   const [draft, setDraft] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<ChatMessageAttachment[]>([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [sending, setSending] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [slashPickerOpen, setSlashPickerOpen] = useState(false);
+  const [slashInitialQuery, setSlashInitialQuery] = useState('');
+  const [scheduleEvents, setScheduleEvents] = useState<ScheduleEvent[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [entitiesLoaded, setEntitiesLoaded] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modals
   const [meetingModalOpen, setMeetingModalOpen] = useState(false);
@@ -222,20 +306,104 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     });
   }, [pendingDmMemberId, handleStartDm, onConsumePendingDm]);
 
+  const ensureSlashEntitiesLoaded = useCallback(async () => {
+    if (entitiesLoaded) return;
+    const now = new Date();
+    const from = new Date(now.getFullYear(), now.getMonth() - 3, 1).toISOString().slice(0, 10);
+    const to = new Date(now.getFullYear(), now.getMonth() + 6, 28).toISOString().slice(0, 10);
+    const [schedRes, invRes] = await Promise.all([
+      apiClient.listScheduleEvents(from, to).catch(() => ({ events: [] })),
+      apiClient.listInvoices().catch(() => ({ invoices: [] })),
+    ]);
+    setScheduleEvents(schedRes.events);
+    setInvoices(invRes.invoices);
+    setEntitiesLoaded(true);
+  }, [entitiesLoaded]);
+
+  const openSlashPicker = useCallback(
+    (query = '') => {
+      setSlashInitialQuery(query);
+      setSlashPickerOpen(true);
+      void ensureSlashEntitiesLoaded();
+    },
+    [ensureSlashEntitiesLoaded]
+  );
+
+  const handleUploadImageFile = useCallback(
+    async (file: File) => {
+      if (!activeRoomId) return;
+      if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+        setError('Only PNG, JPEG, WEBP, and GIF images are allowed.');
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        setError('Image exceeds 5MB limit.');
+        return;
+      }
+      setUploadingImage(true);
+      setError(null);
+      try {
+        const dataBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = String(reader.result || '');
+            const idx = raw.indexOf(',');
+            resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+          };
+          reader.onerror = () => reject(new Error('Failed to read image file.'));
+          reader.readAsDataURL(file);
+        });
+        const uploaded = await apiClient.uploadChatImage(
+          activeRoomId,
+          file.name || 'image.png',
+          file.type,
+          dataBase64
+        );
+        setPendingAttachments((prev) => [
+          ...prev,
+          {
+            kind: 'image',
+            key: uploaded.key,
+            fileName: uploaded.fileName,
+            contentType: uploaded.contentType,
+            sizeBytes: uploaded.sizeBytes,
+          },
+        ]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to upload image.');
+      } finally {
+        setUploadingImage(false);
+      }
+    },
+    [activeRoomId]
+  );
+
   const handleSendMessage = async () => {
-    if (!activeRoomId || !draft.trim() || sending) return;
+    if (!activeRoomId || (!draft.trim() && pendingAttachments.length === 0) || sending) return;
     setSending(true);
     setError(null);
     try {
-      const res = await apiClient.sendChatMessage(activeRoomId, { body: draft.trim() });
+      const hasImage = pendingAttachments.some((a) => a.kind === 'image');
+      const hasLink = pendingAttachments.some((a) => a.kind === 'entity_link');
+      const messageType = hasImage ? 'image' : hasLink ? 'entity_link' : 'text';
+      const res = await apiClient.sendChatMessage(activeRoomId, {
+        body: draft.trim(),
+        messageType,
+        attachments: pendingAttachments,
+      });
       setMessages((prev) => [...prev, res.message]);
       setDraft('');
+      setPendingAttachments([]);
       setShowEmojiPicker(false);
+      setSlashPickerOpen(false);
+      const previewText =
+        res.message.body ||
+        (hasImage ? '🖼️ Image' : hasLink ? '🔗 Link' : '');
       setRooms((prev) =>
         prev
           .map((r) =>
             r.id === activeRoomId
-              ? { ...r, lastMessageAt: res.message.createdAt, lastMessagePreview: res.message.body }
+              ? { ...r, lastMessageAt: res.message.createdAt, lastMessagePreview: previewText }
               : r
           )
           .sort((a, b) => (b.lastMessageAt || b.updatedAt).localeCompare(a.lastMessageAt || a.updatedAt))
@@ -625,10 +793,59 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                               </div>
                             </div>
                           ) : (
-                            <div className="whitespace-pre-wrap">
-                              {msg.body}
-                              {msg.editedAt && (
-                                <span className="ml-1.5 text-[10px] opacity-70">{m.editedLabel}</span>
+                            <div className="space-y-2">
+                              {msg.body && (
+                                <div className="whitespace-pre-wrap">
+                                  {msg.body}
+                                  {msg.editedAt && (
+                                    <span className="ml-1.5 text-[10px] opacity-70">{m.editedLabel}</span>
+                                  )}
+                                </div>
+                              )}
+                              {msg.attachments.length > 0 && (
+                                <div className="space-y-1.5">
+                                  {msg.attachments.map((att, idx) =>
+                                    att.kind === 'image' ? (
+                                      <ChatImageThumb
+                                        key={`${att.key}-${idx}`}
+                                        r2Key={att.key}
+                                        fileName={att.fileName}
+                                        onOpenLightbox={(src, title) => setLightboxImage({ src, title })}
+                                      />
+                                    ) : (
+                                      <button
+                                        key={`${att.ref.kind}-${att.ref.id}-${idx}`}
+                                        type="button"
+                                        title={m.openLinkHint}
+                                        onClick={() => onNavigateEntity?.(att.ref)}
+                                        className={`w-full flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
+                                          isMine
+                                            ? 'border-black/20 bg-black/15 hover:bg-black/25 text-current'
+                                            : 'border-[var(--kcn-border-strong)] bg-[var(--kcn-surface-alt)] hover:border-[var(--kcn-accent)] text-[var(--kcn-text)]'
+                                        }`}
+                                      >
+                                        <span className="shrink-0">
+                                          {att.ref.kind === 'document' ? (
+                                            <FileText className="w-4 h-4" aria-hidden="true" />
+                                          ) : att.ref.kind === 'schedule' ? (
+                                            <CalendarDays className="w-4 h-4" aria-hidden="true" />
+                                          ) : (
+                                            <Receipt className="w-4 h-4" aria-hidden="true" />
+                                          )}
+                                        </span>
+                                        <span className="min-w-0 flex-1">
+                                          <span className="block font-semibold truncate">{att.ref.title}</span>
+                                          {att.ref.subtitle && (
+                                            <span className="block font-mono text-[10px] opacity-80 truncate">
+                                              {att.ref.subtitle}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                                      </button>
+                                    )
+                                  )}
+                                </div>
                               )}
                             </div>
                           )}
@@ -723,7 +940,59 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
               </div>
 
               {/* Message Composer */}
-              <div className="p-3 border-t border-[var(--kcn-border)] bg-[var(--kcn-surface)] space-y-2">
+              <div className="relative p-3 border-t border-[var(--kcn-border)] bg-[var(--kcn-surface)] space-y-2">
+                {slashPickerOpen && (
+                  <div className="mb-1">
+                    <SlashEntityPicker
+                      t={t}
+                      locale={locale}
+                      initialQuery={slashInitialQuery}
+                      documents={documents}
+                      scheduleEvents={scheduleEvents}
+                      invoices={invoices}
+                      onSelect={(ref) => {
+                        setPendingAttachments((prev) => [...prev, { kind: 'entity_link', ref }]);
+                        setDraft((prev) => {
+                          const match = extractTrailingSlashQuery(prev);
+                          return match ? prev.slice(0, match.startIndex).trimEnd() : prev;
+                        });
+                        setSlashPickerOpen(false);
+                      }}
+                      onClose={() => setSlashPickerOpen(false)}
+                    />
+                  </div>
+                )}
+
+                {pendingAttachments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {pendingAttachments.map((att, idx) => (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface-alt)] px-2 py-1 text-xs"
+                      >
+                        <span>
+                          {att.kind === 'image'
+                            ? `🖼️ ${att.fileName}`
+                            : `${att.ref.kind === 'document' ? '📄' : att.ref.kind === 'schedule' ? '🗓️' : '🧾'} ${att.ref.title}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingAttachments((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-[var(--kcn-text-muted)] hover:text-[var(--kcn-danger)] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {uploadingImage && (
+                  <div className="text-xs text-[var(--kcn-accent)]">{m.uploadingImage}</div>
+                )}
+
                 {showEmojiPicker && (
                   <div className="flex flex-wrap gap-1.5 rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface-alt)] p-2">
                     {[...QUICK_REACTION_EMOJIS, '😊', '😂', '🤝', '📌', '📄', '🗓️', '🧾', '🔥', '💡'].map((em) => (
@@ -738,7 +1007,41 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                     ))}
                   </div>
                 )}
-                <div className="flex items-end gap-2">
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleUploadImageFile(file);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="flex items-end gap-1.5">
+                  <button
+                    type="button"
+                    title={m.attachImageBtn}
+                    aria-label={m.attachImageBtn}
+                    disabled={uploadingImage}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="p-2 rounded-md border border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] hover:bg-[var(--kcn-surface-alt)] cursor-pointer"
+                  >
+                    <ImagePlus className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    title={m.attachLinkBtn}
+                    aria-label={m.attachLinkBtn}
+                    onClick={() =>
+                      slashPickerOpen ? setSlashPickerOpen(false) : openSlashPicker('')
+                    }
+                    className="p-2 rounded-md border border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] cursor-pointer"
+                  >
+                    <Link2 className="w-4 h-4" aria-hidden="true" />
+                  </button>
                   <button
                     type="button"
                     aria-label="Emoji"
@@ -750,7 +1053,26 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                   <textarea
                     rows={1}
                     value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraft(val);
+                      const slash = extractTrailingSlashQuery(val);
+                      if (slash) {
+                        openSlashPicker(slash.query);
+                      } else if (slashPickerOpen) {
+                        setSlashPickerOpen(false);
+                      }
+                    }}
+                    onPaste={(e) => {
+                      const imgItem = Array.from(e.clipboardData.items).find((item) =>
+                        item.type.startsWith('image/')
+                      );
+                      const file = imgItem?.getAsFile();
+                      if (file) {
+                        e.preventDefault();
+                        void handleUploadImageFile(file);
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
@@ -764,7 +1086,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                     type="button"
                     size="sm"
                     loading={sending}
-                    disabled={!draft.trim()}
+                    disabled={!draft.trim() && pendingAttachments.length === 0}
                     onClick={() => void handleSendMessage()}
                   >
                     <Send className="w-4 h-4" aria-hidden="true" />
@@ -1028,6 +1350,23 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
             })}
           </div>
         </div>
+      </Modal>
+      {/* Modal 4: Image Lightbox */}
+      <Modal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        title={lightboxImage?.title}
+        size="xl"
+      >
+        {lightboxImage && (
+          <div className="flex justify-center">
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.title}
+              className="max-h-[70vh] max-w-full rounded-lg object-contain"
+            />
+          </div>
+        )}
       </Modal>
     </div>
   );

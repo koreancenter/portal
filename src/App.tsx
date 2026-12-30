@@ -113,6 +113,7 @@ import type {
   Announcement,
   AnnouncementInput,
   AuthUser,
+  ChatEntityRef,
   DesignAssetCategory,
   DesignLibrary,
   DesignSectionPreset,
@@ -1002,26 +1003,56 @@ export default function App() {
             {activeTab === 'messenger' && (
               <MessengerView
                 t={t}
+                locale={locale}
                 currentUser={user}
                 members={members}
                 groups={groups}
                 groupMemberships={groupMemberships}
+                documents={documents}
                 pendingDmMemberId={pendingDmMemberId}
                 onConsumePendingDm={() => setPendingDmMemberId(null)}
                 onUnreadCountChange={setMessengerUnreadCount}
+                onNavigateEntity={(ref: ChatEntityRef) => {
+                  if (ref.kind === 'document') {
+                    setSelectedDocId(ref.id);
+                    saveStoredActiveTab('documents');
+                    setActiveTab('documents');
+                  } else if (ref.kind === 'schedule') {
+                    saveStoredActiveTab('schedule');
+                    setActiveTab('schedule');
+                  } else if (ref.kind === 'invoice') {
+                    saveStoredActiveTab('invoices');
+                    setActiveTab('invoices');
+                  }
+                }}
               />
             )}
 
             {activeTab === 'announcements' && (
               <AnnouncementsPanel
                 t={t}
+                locale={locale}
                 currentUser={user}
                 groupMemberships={groupMemberships}
                 groups={groups}
+                documents={documents}
                 announcements={announcements}
                 onSave={handleSaveAnnouncement}
                 onDelete={handleDeleteAnnouncement}
                 onMarkRead={handleMarkAnnouncementRead}
+                onNavigateEntity={(ref: ChatEntityRef) => {
+                  if (ref.kind === 'document') {
+                    setSelectedDocId(ref.id);
+                    saveStoredActiveTab('documents');
+                    setActiveTab('documents');
+                  } else if (ref.kind === 'schedule') {
+                    saveStoredActiveTab('schedule');
+                    setActiveTab('schedule');
+                  } else if (ref.kind === 'invoice') {
+                    saveStoredActiveTab('invoices');
+                    setActiveTab('invoices');
+                  }
+                }}
               />
             )}
 

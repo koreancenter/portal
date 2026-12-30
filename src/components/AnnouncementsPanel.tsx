@@ -1,34 +1,46 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   Edit3,
+  Link2,
   Pin,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
+import { apiClient } from '../lib/apiClient';
 import type {
   Announcement,
   AnnouncementInput,
   AuthUser,
+  ChatEntityRef,
   GroupMembership,
+  Invoice,
+  Locale,
   MemberGroup,
+  OfficialDocument,
+  ScheduleEvent,
 } from '../types';
+import { buildEntityLinkHtml, parseEntityHref } from '../utils/messenger';
 import { sanitizeDocumentHtml } from '../utils/sanitize';
+import { SlashEntityPicker } from './SlashEntityPicker';
 import { Badge, Button, PageHeader, SectionCard } from './ui';
-import { TiptapWordProcessor } from './TiptapWordProcessor';
+import { TiptapWordProcessor, type TiptapWordProcessorHandle } from './TiptapWordProcessor';
 
 interface AnnouncementsPanelProps {
   t: TranslationDict;
+  locale: Locale;
   currentUser: AuthUser;
   groupMemberships: GroupMembership[];
   groups: MemberGroup[];
+  documents: OfficialDocument[];
   announcements: Announcement[];
   onSave: (input: AnnouncementInput & { id?: string }) => Promise<Announcement>;
   onDelete: (announcementId: string) => Promise<void>;
   onMarkRead: (announcementId: string) => Promise<void>;
+  onNavigateEntity?: (ref: ChatEntityRef) => void;
 }
 
 function toDateTimeLocal(value?: string): string {
@@ -124,14 +136,39 @@ function initialEditor(announcement?: Announcement): EditorState {
 
 export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
   t,
+  locale,
   currentUser,
   groupMemberships,
   groups,
+  documents,
   announcements,
   onSave,
   onDelete,
   onMarkRead,
+  onNavigateEntity,
 }) => {
+  const editorRef = useRef<TiptapWordProcessorHandle | null>(null);
+  const [slashPickerOpen, setSlashPickerOpen] = useState(false);
+  const [scheduleEvents, setScheduleEvents] = useState<ScheduleEvent[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [slashEntitiesLoaded, setSlashEntitiesLoaded] = useState(false);
+
+  const openSlashPicker = useCallback(() => {
+    setSlashPickerOpen(true);
+    if (!slashEntitiesLoaded) {
+      const now = new Date();
+      const from = new Date(now.getFullYear(), now.getMonth() - 3, 1).toISOString().slice(0, 10);
+      const to = new Date(now.getFullYear(), now.getMonth() + 6, 28).toISOString().slice(0, 10);
+      void Promise.all([
+        apiClient.listScheduleEvents(from, to).catch(() => ({ events: [] })),
+        apiClient.listInvoices().catch(() => ({ invoices: [] })),
+      ]).then(([schedRes, invRes]) => {
+        setScheduleEvents(schedRes.events);
+        setInvoices(invRes.invoices);
+        setSlashEntitiesLoaded(true);
+      });
+    }
+  }, [slashEntitiesLoaded]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -274,6 +311,18 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                   <div className="bg-[var(--kcn-bg)] px-4 py-3 sm:px-5">
                     <div
                       className="tiptap-editor-content !min-h-0 text-sm leading-6 text-[var(--kcn-text)]"
+                      onClick={(event) => {
+                        const anchor = (event.target as HTMLElement | null)?.closest('a');
+                        const parsed = parseEntityHref(anchor?.getAttribute('href'));
+                        if (parsed && onNavigateEntity) {
+                          event.preventDefault();
+                          onNavigateEntity({
+                            kind: parsed.kind,
+                            id: parsed.id,
+                            title: anchor?.textContent?.trim() || '',
+                          });
+                        }
+                      }}
                       dangerouslySetInnerHTML={{ __html: sanitizeDocumentHtml(announcement.bodyHtml) }}
                     />
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--kcn-border)] pt-2">
@@ -343,10 +392,38 @@ export const AnnouncementsPanel: React.FC<AnnouncementsPanelProps> = ({
                 </div>
               </div>
               <div className="space-y-1.5">
-                <span className="text-sm font-semibold">{t.announcements.contentLabel}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold">{t.announcements.contentLabel}</span>
+                  <button
+                    type="button"
+                    onClick={() => (slashPickerOpen ? setSlashPickerOpen(false) : openSlashPicker())}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface)] px-2.5 py-1 text-xs font-medium text-[var(--kcn-accent)] hover:bg-[var(--kcn-surface-alt)] cursor-pointer"
+                  >
+                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t.messenger.attachLinkBtn}
+                  </button>
+                </div>
+                {slashPickerOpen && (
+                  <div className="pb-1">
+                    <SlashEntityPicker
+                      t={t}
+                      locale={locale}
+                      documents={documents}
+                      scheduleEvents={scheduleEvents}
+                      invoices={invoices}
+                      onSelect={(ref) => {
+                        editorRef.current?.insertHtml(buildEntityLinkHtml(ref));
+                        setSlashPickerOpen(false);
+                      }}
+                      onClose={() => setSlashPickerOpen(false)}
+                    />
+                  </div>
+                )}
                 <TiptapWordProcessor
+                  ref={editorRef}
                   value={editor.bodyHtml}
                   onChange={(bodyHtml) => setEditor((current) => current ? { ...current, bodyHtml } : current)}
+                  onSlashTrigger={openSlashPicker}
                   placeholder={t.announcements.contentLabel}
                   fontStyle="sans"
                   colorLabels={t.composer}

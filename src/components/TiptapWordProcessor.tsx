@@ -1,5 +1,5 @@
 import React, { forwardRef, useEffect, useImperativeHandle } from 'react';
-import { Extension } from '@tiptap/core';
+import { Extension, Mark, mergeAttributes } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Color from '@tiptap/extension-color';
@@ -73,8 +73,28 @@ const BlockIndent = Extension.create({
   },
 });
 
+const EntityLink = Mark.create({
+  name: 'entityLink',
+  inclusive: false,
+  addAttributes() {
+    return {
+      href: { default: null },
+      'data-entity-kind': { default: null },
+      'data-entity-id': { default: null },
+      class: { default: 'kcn-entity-link' },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'a[data-entity-kind]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['a', mergeAttributes({ class: 'kcn-entity-link' }, HTMLAttributes), 0];
+  },
+});
+
 export interface TiptapWordProcessorHandle {
   insertText: (text: string) => void;
+  insertHtml: (html: string) => void;
 }
 
 interface TiptapWordProcessorProps {
@@ -85,13 +105,14 @@ interface TiptapWordProcessorProps {
   paperMode?: boolean;
   contentLanguage?: Locale;
   toolbarRight?: React.ReactNode;
+  onSlashTrigger?: () => void;
   colorLabels: TextColorLabels;
   tableLabels: TableLabels;
   listLabels?: ListStyleLabels;
 }
 
 export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapWordProcessorProps>(
-  ({ value, onChange, placeholder, fontStyle, paperMode = false, contentLanguage, toolbarRight, colorLabels, tableLabels, listLabels }, ref) => {
+  ({ value, onChange, placeholder, fontStyle, paperMode = false, contentLanguage, toolbarRight, onSlashTrigger, colorLabels, tableLabels, listLabels }, ref) => {
     const resolvedListLabels = listLabels ?? TRANSLATIONS[contentLanguage ?? 'ko'].composer.list;
     const fontClass = getOfficialDocFontClass(fontStyle);
     const koreanClass = contentLanguage === 'ko' ? ' kcn-korean-official' : '';
@@ -104,6 +125,7 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
         TextStyle,
         Color,
         BlockIndent,
+        EntityLink,
         DocumentListStyle,
         TabSpaces,
         TextAlign.configure({
@@ -126,6 +148,14 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
             ? `tiptap-editor-content tiptap-paper-editor px-1 py-2 ${fontClass}${koreanClass}`
             : `tiptap-editor-content px-5 py-4 ${fontClass}${koreanClass}`,
           'aria-label': 'Official document body editor',
+        },
+        handleKeyDown: (_view, event) => {
+          if (onSlashTrigger && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            event.preventDefault();
+            onSlashTrigger();
+            return true;
+          }
+          return false;
         },
       },
       onUpdate: ({ editor: ed }) => {
@@ -169,6 +199,10 @@ export const TiptapWordProcessor = forwardRef<TiptapWordProcessorHandle, TiptapW
           const formatted = formatDictationInsertion(rawText, needsLeadingSpace);
           if (!formatted) return;
           editor.chain().focus().insertContent(formatted).run();
+        },
+        insertHtml(html: string) {
+          if (!editor || editor.isDestroyed || !editor.schema?.cached || !html) return;
+          editor.chain().focus().insertContent(html).run();
         },
       }),
       [editor]

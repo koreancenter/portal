@@ -3616,6 +3616,82 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ ok: true });
   }
 
+  const chatUploadMatch = /^\/api\/messenger\/rooms\/([A-Za-z0-9_-]+)\/upload$/.exec(path);
+  if (chatUploadMatch && method === 'POST') {
+    if (!env.R2_DOCS) {
+      return json({ error: 'Cloudflare R2 binding (R2_DOCS) is not configured.' }, 503);
+    }
+    const roomId = chatUploadMatch[1];
+    const membership = await db
+      .prepare('SELECT member_id FROM chat_room_members WHERE room_id = ? AND member_id = ?')
+      .bind(roomId, user.id)
+      .first();
+    if (!membership) return json({ error: 'You are not a member of this chat room.' }, 403);
+
+    const body = (await request.json().catch(() => ({}))) as {
+      fileName?: string;
+      contentType?: string;
+      dataBase64?: string;
+    };
+    const safeContentType = String(body.contentType || '').toLowerCase().trim();
+    const allowedChatImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    if (!allowedChatImageTypes.has(safeContentType)) {
+      return json({ error: 'Only PNG, JPEG, WEBP, and GIF images are allowed.' }, 400);
+    }
+    const safeName = String(body.fileName || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const dataBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
+    if (dataBase64.length > 7 * 1024 * 1024) {
+      return json({ error: 'Image exceeds 5MB limit.' }, 413);
+    }
+    let raw: Uint8Array;
+    try {
+      raw = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
+    } catch {
+      return json({ error: 'Invalid base64 image payload.' }, 400);
+    }
+    if (raw.byteLength === 0 || raw.byteLength > 5 * 1024 * 1024) {
+      return json({ error: 'Image must be between 1 byte and 5MB.' }, 413);
+    }
+    const key = `chat-${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safeName}`;
+    await env.R2_DOCS.put(key, raw.buffer as ArrayBuffer, {
+      httpMetadata: { contentType: safeContentType },
+    });
+    await db
+      .prepare('INSERT INTO chat_attachment_ownership (r2_key, room_id, uploaded_by, created_at) VALUES (?, ?, ?, ?)')
+      .bind(key, roomId, user.id, new Date().toISOString())
+      .run();
+    return json({ key, fileName: safeName, contentType: safeContentType, sizeBytes: raw.byteLength }, 201);
+  }
+
+  if (path.startsWith('/api/messenger/r2/') && method === 'GET') {
+    if (!env.R2_DOCS) {
+      return json({ error: 'Cloudflare R2 binding (R2_DOCS) is not configured.' }, 503);
+    }
+    const key = decodeURIComponent(path.slice('/api/messenger/r2/'.length));
+    if (!/^[a-zA-Z0-9._-]+$/.test(key)) return json({ error: 'Invalid key.' }, 400);
+    const owner = await db
+      .prepare('SELECT room_id FROM chat_attachment_ownership WHERE r2_key = ?')
+      .bind(key)
+      .first<{ room_id: string }>();
+    if (!owner) return json({ error: 'Image not found.' }, 404);
+    if (!isAdmin) {
+      const membership = await db
+        .prepare('SELECT member_id FROM chat_room_members WHERE room_id = ? AND member_id = ?')
+        .bind(owner.room_id, user.id)
+        .first();
+      if (!membership) return json({ error: 'Permission denied.' }, 403);
+    }
+    const obj = await env.R2_DOCS.get(key);
+    if (!obj) return json({ error: 'Image not found.' }, 404);
+    return new Response(obj.body, {
+      headers: {
+        'Content-Type': obj.httpMetadata?.contentType || 'image/png',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=3600',
+      },
+    });
+  }
+
   if (path === '/api/announcements' && method === 'GET') {
     return json({ announcements: await loadAnnouncements(db, user) });
   }

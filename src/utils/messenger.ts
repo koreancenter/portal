@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  ChatEntityRef,
   ChatMessage,
   ChatRoomMember,
   GroupMembership,
@@ -97,4 +98,42 @@ export function canManageMeetingRooms(
   if (user.role === 'admin') return true;
   if (managerIds.has(user.id)) return true;
   return groupMemberships.some((m) => m.groupRole === 'group_admin');
+}
+
+/**
+ * Extracts a trailing `/query` slash command from text if `/` is at start or preceded by whitespace.
+ */
+export function extractTrailingSlashQuery(text: string): { query: string; startIndex: number } | null {
+  const match = /(?:^|\s)\/([^\s/]*)$/.exec(text);
+  if (!match) return null;
+  const slashPos = text.lastIndexOf('/');
+  return {
+    query: match[1] ?? '',
+    startIndex: slashPos,
+  };
+}
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function buildEntityLinkHtml(ref: ChatEntityRef): string {
+  const safeId = ref.id.replace(/[^A-Za-z0-9_-]/g, '');
+  const prefix =
+    ref.kind === 'document' ? '📄' : ref.kind === 'schedule' ? '🗓️' : '🧾';
+  const label = ref.subtitle ? `${ref.title} (${ref.subtitle})` : ref.title;
+  return `<a href="#/entity/${ref.kind}/${safeId}" data-entity-kind="${ref.kind}" data-entity-id="${safeId}" class="kcn-entity-link">${prefix} ${escapeHtmlText(label)}</a>&nbsp;`;
+}
+
+export function parseEntityHref(
+  href: string | null | undefined
+): { kind: ChatEntityRef['kind']; id: string } | null {
+  if (!href) return null;
+  const match = /^#\/entity\/(document|schedule|invoice)\/([A-Za-z0-9_-]+)$/.exec(href.trim());
+  if (!match) return null;
+  return { kind: match[1] as ChatEntityRef['kind'], id: match[2] };
 }

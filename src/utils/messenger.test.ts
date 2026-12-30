@@ -3,9 +3,12 @@ import test from 'node:test';
 import type { ChatRoomMember, Member, MemberGroup } from '../types';
 import {
   buildDmKey,
+  buildEntityLinkHtml,
   canManageMeetingRooms,
   computeMessageReadStatus,
+  extractTrailingSlashQuery,
   groupMembersByBranch,
+  parseEntityHref,
 } from './messenger';
 
 test('buildDmKey is order-independent', () => {
@@ -81,4 +84,26 @@ test('canManageMeetingRooms allows admin, group_admin, and designated messenger 
     ),
     true
   );
+});
+
+test('extractTrailingSlashQuery detects slash trigger at start or after whitespace', () => {
+  assert.deepEqual(extractTrailingSlashQuery('/'), { query: '', startIndex: 0 });
+  assert.deepEqual(extractTrailingSlashQuery('확인 부탁합니다 /공문'), { query: '공문', startIndex: 9 });
+  assert.equal(extractTrailingSlashQuery('https://example.com/path'), null);
+  assert.equal(extractTrailingSlashQuery('hello world'), null);
+});
+
+test('buildEntityLinkHtml and parseEntityHref round-trip internal entity references safely', () => {
+  const html = buildEntityLinkHtml({
+    kind: 'invoice',
+    id: 'inv-123',
+    title: 'INV-HQ-2026-0001',
+    subtitle: '홍길동',
+  });
+  assert.ok(html.includes('href="#/entity/invoice/inv-123"'));
+  assert.deepEqual(parseEntityHref('#/entity/invoice/inv-123'), {
+    kind: 'invoice',
+    id: 'inv-123',
+  });
+  assert.equal(parseEntityHref('javascript:alert(1)'), null);
 });

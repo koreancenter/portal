@@ -32,9 +32,12 @@ const ALLOWED_TAGS = [
   'span',
   'div',
   'img',
+  'a',
 ];
 
-const ALLOWED_ATTR = ['style', 'colspan', 'rowspan', 'class', 'src', 'alt', 'width', 'height', 'start', 'data-list-style'];
+const ALLOWED_ATTR = ['style', 'colspan', 'rowspan', 'class', 'src', 'alt', 'width', 'height', 'start', 'data-list-style', 'href', 'data-entity-kind', 'data-entity-id'];
+
+const SAFE_INTERNAL_ENTITY_HREF = /^#\/entity\/(document|schedule|invoice)\/[A-Za-z0-9_-]+$/;
 
 const SAFE_TEXT_ALIGN = new Set(['left', 'center', 'right', 'justify']);
 const SAFE_COLOR = /^#[0-9a-f]{3,8}$/i;
@@ -110,6 +113,24 @@ function ensureSafeHooks(): void {
     }
     if (data.attrName === 'src') {
       if (node.nodeName.toLowerCase() !== 'img' || !isSafeDesignImageUrl(data.attrValue || '')) {
+        data.keepAttr = false;
+      }
+      return;
+    }
+    if (data.attrName === 'href') {
+      if (node.nodeName.toLowerCase() !== 'a' || !SAFE_INTERNAL_ENTITY_HREF.test(data.attrValue || '')) {
+        data.keepAttr = false;
+      }
+      return;
+    }
+    if (data.attrName === 'data-entity-kind') {
+      if (!/^(document|schedule|invoice)$/.test(data.attrValue || '')) {
+        data.keepAttr = false;
+      }
+      return;
+    }
+    if (data.attrName === 'data-entity-id') {
+      if (!/^[A-Za-z0-9_-]+$/.test(data.attrValue || '')) {
         data.keepAttr = false;
       }
     }

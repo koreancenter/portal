@@ -365,6 +365,30 @@ export const apiClient = {
       }
     );
   },
+  uploadChatImage(roomId: string, fileName: string, contentType: string, dataBase64: string) {
+    return apiFetch<{ key: string; fileName: string; contentType: string; sizeBytes: number }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/upload`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ fileName, contentType, dataBase64 }),
+      }
+    );
+  },
+  async downloadChatImage(key: string): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    if (inMemoryToken) {
+      headers['Authorization'] = `Bearer ${inMemoryToken}`;
+    }
+    const res = await fetch(`/api/messenger/r2/${encodeURIComponent(key)}`, {
+      method: 'GET',
+      headers,
+      credentials: 'omit',
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to load chat image (${res.status})`);
+    }
+    return res.blob();
+  },
   markAnnouncementRead(id: string) {
     return apiFetch<{ announcement: Announcement }>(`/api/announcements/${encodeURIComponent(id)}/read`, {
       method: 'POST',
