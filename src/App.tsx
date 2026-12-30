@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from
 import {
   Bell,
   CalendarDays,
+  Clock,
   FileText,
   FolderCog,
   LayoutDashboard,
@@ -100,6 +101,9 @@ const InvoicesView = lazyWithRetry(() =>
 const MessengerView = lazyWithRetry(() =>
   import('./components/MessengerView').then((m) => ({ default: m.MessengerView }))
 );
+const AttendanceView = lazyWithRetry(() =>
+  import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }))
+);
 const CommandPalette = lazyWithRetry(() =>
   import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
 );
@@ -157,6 +161,7 @@ const VALID_WORKSPACE_TABS: readonly WorkspaceTab[] = [
   'overview',
   'messenger',
   'schedule',
+  'attendance',
   'announcements',
   'groups',
   'members',
@@ -955,6 +960,12 @@ export default function App() {
       icon: <CalendarDays className="w-[18px] h-[18px]" />,
       section: t.nav.sectionComm,
     },
+    {
+      id: 'attendance',
+      label: t.nav.attendance,
+      icon: <Clock className="w-[18px] h-[18px]" />,
+      section: t.nav.sectionComm,
+    },
     // Section: 공문 · 재무
     {
       id: 'documents',
@@ -1202,6 +1213,14 @@ export default function App() {
                 groups={groups}
                 groupMemberships={groupMemberships}
                 documents={documents}
+              />
+            )}
+
+            {activeTab === 'attendance' && (
+              <AttendanceView
+                t={t}
+                currentUser={user}
+                groupMemberships={groupMemberships}
               />
             )}
 

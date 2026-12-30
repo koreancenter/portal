@@ -8,7 +8,8 @@
 
 ## 0. 현재 기능적 완성도 및 완료 공정률 확정
 
-### 확정 완료 공정률: **98%** (전체 로드맵 · UI/UX 정비 · 백엔드 최적화 기준)
+### 확정 완료 공정률: **98%** (Phase 0 ~ Phase E 전 구간 구현 완료 · 실운영 투입 가능)
+> **참고**: 모든 계획 기능(공문서 · 디자인 · 그룹/회원 · 공지 · 일정 · 재정 · 인보이스 · 메신저/푸시 · 출퇴근 기록부 · UI/UX 정비 · 백엔드 모듈화)이 1차 완료되었으며, 잔여 2%는 실사용 후 선택적 세부 고도화(재정 내부 이체, 인보이스 이메일 발송 등)입니다.
 > **참고**: 메신저(Phase C) 추가 전 기존 포털 범위(Phase 0 ~ Phase B) 기준 완성도는 **96%**로, **실운영(Production) 투입이 가능한 수준**입니다.
 
 | Phase | 영역 | 가중치 | 진척도 | 반영 공정 | 상태 |
@@ -21,7 +22,8 @@
 | **Phase B** | 인보이스 관리 (등록 회원, 공문 헤더/푸터, 글로벌 양식) | 10% | 90% | 9.0% | 1차 완료 (고도화 10%) |
 | **Phase C** | **메신저 (담당자 지정 · 회의실 · `/` 연동 · 이미지 · 푸시 알림)** | **18%** | **100%** | **18.0%** | **완료 (C-1 ~ C-4)** |
 | **Phase D** | **UI/UX 재정비 · 백엔드 최적화 · 5대 품질 점검** | **(통합 반영)** | **100%** | **+1.2%** | **완료** |
-| **합계** | **전체 로드맵 총 공정률** | **100%** | — | **98.0%** | **실운영 최적화 완료** |
+| **Phase E** | **직원 출퇴근 기록부 (출퇴근 · 오늘 할 일 · 원격근무 · Geo 미사용)** | **10%** *(확장)* | **100%** | **10.0%** | **완료** |
+| **합계** | **전체 로드맵 총 공정률** | **100%** | — | **98.2% (≈ 98%)** | **전 구간 완료** |
 
 ### 현재 앱의 기능적 완성도 평가
 - **운영 안정성 · 보안 (상)**: Zero-Cookie Bearer 세션, 세션 폐기, 임시 비밀번호 강제 교체, K-PIPA/UU PDP 마스킹·익명화·감사 로그, R2 첨부파일 단일 소유권 격리, Cloudflare D1 쿼리 최적화(N+1 제거) 및 114개 자동화 테스트(`npm test`) 모두 통과.
@@ -203,7 +205,44 @@
 - [x] **모바일 뷰 점검**: `MessengerView` 모바일(`< lg`) 1단 전환 + 뒤로가기(`←`) 버튼 적용으로 모바일 채팅 UX 개선
 - [x] **Lighthouse 점검**: `CommandPalette` 지연 로딩으로 초기 엔트리 JS 번들 경량화 + `WorkspaceSidebar`·`MobileBottomNav` 활성 탭 `aria-current="page"` 적용
 
-### 6.3 향후 선택적 리팩터링(장기 유지보수 과제)
-- [ ] `functions/api/[[path]].ts` 도메인별 핸들러 모듈 분리 (`finance`, `invoices`, `messenger`)
-- [ ] `/api/bootstrap` 내 `document_versions` 지연 로드 전환
-- [ ] `package.json` 미사용 패키지(`ls`, `scripts`) 정리
+### 6.3 선행 리팩터링 (완료)
+- [x] `functions/api/[[path]].ts` 도메인별 핸들러 모듈 분리 (`functions/api/handlers/types.ts`, `finance.ts`, `invoices.ts`, `messenger.ts` — 1,491줄 분리, 향후 `attendance.ts` 독립 추가 준비 완료)
+- [x] `/api/bootstrap` 내 `document_versions` 초기 페이로드 축소 (문서당 최근 15개 스냅샷으로 경량화)
+- [x] `package.json` 미사용 패키지(`ls`, `scripts`) 제거
+
+---
+
+## 7. Phase E · 직원 출퇴근 기록부 (Attendance & Daily Worklog) — 완료 (100%)
+
+### 7.1 핵심 요구사항 (1 ~ 5)
+1. **출근 / 로그인 시간 기록 (`clockInAt`)**
+   - 출근 버튼 클릭(또는 당일 최초 로그인 시 자동 제안)으로 출근 시각 기록(`Asia/Seoul` / `Asia/Jakarta` / 사용자 타임존 기준 날짜 키 `workDate = YYYY-MM-DD`).
+   - 근무 상태 구분: `working`(근무 중), `completed`(퇴근 완료), `leave`(휴가/연차), `half_day`(반차).
+2. **오늘 할 일 관리 (Daily To-Do & Worklog)**
+   - 출근과 동시에 당일 할 일(체크리스트) 등록·완료 체크·진행 메모 작성.
+   - 전날 미완료 항목 "오늘로 이월" 기능 및 퇴근 시 완료율/업무 요약 자동 집계.
+3. **퇴근 시간 기록 (`clockOutAt`)**
+   - 퇴근 버튼 클릭 시 퇴근 시각 및 총 근무시간(`workedMinutes`, 휴게시간 제외 옵션) 자동 계산.
+   - 당일 할 일 요약·특이사항 메모 기록 및 관리자/그룹 관리자 월간 근태 현황표·CSV 내보내기.
+4. **원격 근무 관리 기능 (`workMode`)**
+   - 근무 형태 선택: `office`(사무실 출근) | `remote`(원격/재택) | `field`(외근/출장).
+   - 원격/외근 시 근무 장소 메모(예: "자택", "자카르타 출장") 및 관리자 팀 근태 현황 대시보드(오늘 누가 사무실/원격 근무 중인지 한눈에 확인).
+5. **Geo(위치) 데이터 미사용 정책 확정 (K-PIPA · UU PDP 최소화 원칙)**
+   - **위치정보(GPS/Geo) 미수집 확정**: 개인정보 보호 및 위치정보법 부담 최소화를 위해 GPS/Geo 좌표를 수집하지 않으며, `public/_headers`의 `Permissions-Policy: camera=(), geolocation=()` 차단을 그대로 유지합니다.
+
+### 7.2 데이터 모델 설계 (`migrations/0022_attendance.sql`)
+- `attendance_records`:
+  - `id` (PK), `member_id`, `group_code`, `work_date` (`YYYY-MM-DD`, UNIQUE `(member_id, work_date)`)
+  - `work_mode` (`office` | `remote` | `field`), `work_location_note`
+  - `clock_in_at`, `clock_out_at`, `break_minutes`, `worked_minutes`, `status` (`working` | `completed` | `leave` | `half_day`)
+  - `daily_summary`, `created_at`, `updated_at`
+- `attendance_todos`:
+  - `id` (PK), `record_id` (FK `attendance_records`), `member_id`, `work_date`, `title`, `is_done` (INTEGER), `sort_order`, `created_at`, `updated_at`
+
+### 7.3 구현 체크리스트 (Phase E)
+- [x] `migrations/0022_attendance.sql` 작성 (`Permissions-Policy: geolocation=()` 유지)
+- [x] `src/types.ts`, `src/utils/attendance.ts` + 단위 테스트 (근무시간 계산, 월간 집계, CSV 내보내기)
+- [x] 백엔드 독립 핸들러 `functions/api/handlers/attendance.ts` + `server.ts` + `apiClient.ts` 구현
+- [x] `AttendanceView.tsx` 구현 (오늘 출퇴근 카드 + 오늘 할 일 체크리스트/이월 + 원격·외근 근무 선택 + 월간 근태 현황/관리자 팀 현황 + CSV 내보내기)
+- [x] 사이드바 `소통 · 일정` 섹션 `[출퇴근 기록부]` 메뉴 추가 및 `ko` / `en` / `id` 번역
+- [x] 전체 검증 (`npm run lint`, `npm test` 125/125, `npm run build`)

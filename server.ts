@@ -18,6 +18,8 @@ import {
   SEED_TEMPLATES,
 } from './src/data/seedData';
 import type {
+  AttendanceRecord,
+  AttendanceTodo,
   AuthUser,
   ChatMessage,
   ChatMessageAttachment,
@@ -94,6 +96,11 @@ import {
   isInvoiceStatus,
 } from './src/utils/invoice';
 import { buildDmKey } from './src/utils/messenger';
+import {
+  computeWorkedMinutes,
+  isAttendanceStatus,
+  isAttendanceWorkMode,
+} from './src/utils/attendance';
 
 dotenv.config();
 
@@ -148,6 +155,8 @@ interface ServerStore {
   messengerManagers: MessengerManager[];
   chatRooms: ChatRoom[];
   chatMessages: ChatMessage[];
+  attendanceRecords: AttendanceRecord[];
+  attendanceTodos: AttendanceTodo[];
 }
 
 function defaultFinanceAccounts(): FinanceAccount[] {
@@ -289,6 +298,14 @@ function loadStore(): ServerStore {
           migrated = true;
           parsed.chatMessages = [];
         }
+        if (!Array.isArray(parsed.attendanceRecords)) {
+          migrated = true;
+          parsed.attendanceRecords = [];
+        }
+        if (!Array.isArray(parsed.attendanceTodos)) {
+          migrated = true;
+          parsed.attendanceTodos = [];
+        }
         const seedById = new Map(SEED_DOCUMENTS.map((d) => [d.id, d]));
         parsed.documents = parsed.documents.map((doc) => {
           let nextDoc = {
@@ -414,6 +431,8 @@ function loadStore(): ServerStore {
     messengerManagers: [],
     chatRooms: [],
     chatMessages: [],
+    attendanceRecords: [],
+    attendanceTodos: [],
   };
   saveStore(initial);
   return initial;
@@ -3830,6 +3849,192 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/push/subscriptions', requireAuth(store), (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // Attendance & Daily Worklog CRUD (Local Dev Parity — No Geo)
+  app.get('/api/attendance', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const today = typeof req.query.today === 'string' && isValidDateOnly(req.query.today)
+      ? req.query.today
+      : new Date().toISOString().slice(0, 10);
+    const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+      ? req.query.month
+      : today.slice(0, 7);
+
+    const myRecords = store.attendanceRecords
+      .filter((r) => r.memberId === user.id && r.workDate.startsWith(month))
+      .sort((a, b) => b.workDate.localeCompare(a.workDate));
+    const todayRecord = store.attendanceRecords.find((r) => r.memberId === user.id && r.workDate === today) ?? null;
+    const todayTodos = store.attendanceTodos.filter((t) => t.memberId === user.id && t.workDate === today);
+    const prevDates = store.attendanceTodos
+      .filter((t) => t.memberId === user.id && t.workDate < today)
+      .map((t) => t.workDate)
+      .sort();
+    const lastPrevDate = prevDates[prevDates.length - 1];
+    const previousUnfinishedCount = lastPrevDate
+      ? store.attendanceTodos.filter((t) => t.memberId === user.id && t.workDate === lastPrevDate && !t.isDone).length
+      : 0;
+    const teamTodayRecords = store.attendanceRecords.filter((r) => r.workDate === today);
+    const teamMonthRecords = user.role === 'admin'
+      ? store.attendanceRecords.filter((r) => r.workDate.startsWith(month)).sort((a, b) => b.workDate.localeCompare(a.workDate))
+      : myRecords;
+    res.json({ todayRecord, todayTodos, previousUnfinishedCount, myRecords, teamTodayRecords, teamMonthRecords });
+  });
+
+  app.post('/api/attendance/clock-in', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const b = req.body ?? {};
+    const workDate = isValidDateOnly(b.workDate) ? b.workDate : new Date().toISOString().slice(0, 10);
+    const workMode = isAttendanceWorkMode(b.workMode) ? b.workMode : 'office';
+    const workLocationNote = typeof b.workLocationNote === 'string' ? b.workLocationNote.trim().slice(0, 120) : '';
+    const status = isAttendanceStatus(b.status) ? b.status : 'working';
+    const now = new Date().toISOString();
+
+    let record = store.attendanceRecords.find((r) => r.memberId === user.id && r.workDate === workDate);
+    if (record) {
+      record.workMode = workMode;
+      record.workLocationNote = workLocationNote;
+      record.clockInAt = record.clockInAt || now;
+      record.status = status;
+      record.updatedAt = now;
+    } else {
+      record = {
+        id: `att-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        memberId: user.id,
+        memberName: user.fullName,
+        groupCode: user.branchCode,
+        workDate,
+        workMode,
+        workLocationNote,
+        clockInAt: now,
+        clockOutAt: null,
+        breakMinutes: 60,
+        workedMinutes: 0,
+        status,
+        dailySummary: '',
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.attendanceRecords.unshift(record);
+    }
+    saveStore(store);
+    res.status(201).json({ record });
+  });
+
+  app.post('/api/attendance/clock-out', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const b = req.body ?? {};
+    const workDate = isValidDateOnly(b.workDate) ? b.workDate : new Date().toISOString().slice(0, 10);
+    const record = store.attendanceRecords.find((r) => r.memberId === user.id && r.workDate === workDate);
+    if (!record) {
+      res.status(400).json({ error: 'Please clock in before clocking out.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const breakMinutes = b.breakMinutes !== undefined ? Math.max(0, Math.min(480, Math.round(Number(b.breakMinutes) || 0))) : record.breakMinutes;
+    record.clockOutAt = now;
+    record.breakMinutes = breakMinutes;
+    record.workedMinutes = computeWorkedMinutes(record.clockInAt, now, breakMinutes);
+    record.status = 'completed';
+    if (typeof b.dailySummary === 'string') record.dailySummary = b.dailySummary.trim().slice(0, 1000);
+    record.updatedAt = now;
+    saveStore(store);
+    res.json({ record });
+  });
+
+  app.patch('/api/attendance/today', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const b = req.body ?? {};
+    const workDate = isValidDateOnly(b.workDate) ? b.workDate : new Date().toISOString().slice(0, 10);
+    const record = store.attendanceRecords.find((r) => r.memberId === user.id && r.workDate === workDate);
+    if (!record) {
+      res.status(404).json({ error: 'Attendance record not found.' });
+      return;
+    }
+    if (isAttendanceWorkMode(b.workMode)) record.workMode = b.workMode;
+    if (typeof b.workLocationNote === 'string') record.workLocationNote = b.workLocationNote.trim().slice(0, 120);
+    if (b.breakMinutes !== undefined) record.breakMinutes = Math.max(0, Math.min(480, Math.round(Number(b.breakMinutes) || 0)));
+    if (typeof b.dailySummary === 'string') record.dailySummary = b.dailySummary.trim().slice(0, 1000);
+    if (isAttendanceStatus(b.status)) record.status = b.status;
+    if (record.clockOutAt) record.workedMinutes = computeWorkedMinutes(record.clockInAt, record.clockOutAt, record.breakMinutes);
+    record.updatedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ record });
+  });
+
+  app.post('/api/attendance/todos', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) : '';
+    if (!title) {
+      res.status(400).json({ error: 'To-do title is required.' });
+      return;
+    }
+    const workDate = isValidDateOnly(req.body?.workDate) ? req.body.workDate : new Date().toISOString().slice(0, 10);
+    const now = new Date().toISOString();
+    const todo: AttendanceTodo = {
+      id: `todo-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      recordId: store.attendanceRecords.find((r) => r.memberId === user.id && r.workDate === workDate)?.id ?? null,
+      memberId: user.id,
+      workDate,
+      title,
+      isDone: false,
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.attendanceTodos.push(todo);
+    saveStore(store);
+    res.status(201).json({ todo });
+  });
+
+  app.post('/api/attendance/todos/carry-over', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const workDate = isValidDateOnly(req.body?.workDate) ? req.body.workDate : new Date().toISOString().slice(0, 10);
+    const prevDates = store.attendanceTodos.filter((t) => t.memberId === user.id && t.workDate < workDate).map((t) => t.workDate).sort();
+    const lastPrev = prevDates[prevDates.length - 1];
+    let addedCount = 0;
+    if (lastPrev) {
+      const existingTitles = new Set(store.attendanceTodos.filter((t) => t.memberId === user.id && t.workDate === workDate).map((t) => t.title));
+      const now = new Date().toISOString();
+      for (const item of store.attendanceTodos.filter((t) => t.memberId === user.id && t.workDate === lastPrev && !t.isDone)) {
+        if (!existingTitles.has(item.title)) {
+          store.attendanceTodos.push({
+            id: `todo-${Date.now()}-${addedCount}-${crypto.randomBytes(2).toString('hex')}`,
+            recordId: null,
+            memberId: user.id,
+            workDate,
+            title: item.title,
+            isDone: false,
+            sortOrder: addedCount,
+            createdAt: now,
+            updatedAt: now,
+          });
+          addedCount += 1;
+        }
+      }
+      if (addedCount > 0) saveStore(store);
+    }
+    const todos = store.attendanceTodos.filter((t) => t.memberId === user.id && t.workDate === workDate);
+    res.json({ todos, addedCount });
+  });
+
+  app.patch('/api/attendance/todos/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const todo = store.attendanceTodos.find((t) => t.id === req.params.id && t.memberId === req.authUser!.id);
+    if (!todo) {
+      res.status(404).json({ error: 'To-do item not found.' });
+      return;
+    }
+    if (typeof req.body?.title === 'string' && req.body.title.trim()) todo.title = req.body.title.trim().slice(0, 200);
+    if (typeof req.body?.isDone === 'boolean') todo.isDone = req.body.isDone;
+    todo.updatedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ todo });
+  });
+
+  app.delete('/api/attendance/todos/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    store.attendanceTodos = store.attendanceTodos.filter((t) => !(t.id === req.params.id && t.memberId === req.authUser!.id));
+    saveStore(store);
     res.json({ ok: true });
   });
 

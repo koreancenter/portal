@@ -374,6 +374,39 @@ export interface MessengerManager {
   assignedAt: string;
 }
 
+export type AttendanceWorkMode = 'office' | 'remote' | 'field';
+export type AttendanceStatus = 'working' | 'completed' | 'leave' | 'half_day';
+
+export interface AttendanceTodo {
+  id: string;
+  recordId: string | null;
+  memberId: string;
+  workDate: string; // YYYY-MM-DD
+  title: string;
+  isDone: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  memberId: string;
+  memberName: string;
+  groupCode: string;
+  workDate: string; // YYYY-MM-DD
+  workMode: AttendanceWorkMode;
+  workLocationNote: string;
+  clockInAt: string | null;
+  clockOutAt: string | null;
+  breakMinutes: number;
+  workedMinutes: number;
+  status: AttendanceStatus;
+  dailySummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
 export type DocumentDirection = 'outbound' | 'inbound';
 export type DocumentStatus =
@@ -667,6 +700,8 @@ export interface PrivacyAuditEntry {
     | 'messenger_manager_updated'
     | 'chat_room_created'
     | 'chat_room_members_updated'
+    | 'attendance_clocked_in'
+    | 'attendance_clocked_out'
     | 'design_updated';
   targetId: string;
   detail: string;

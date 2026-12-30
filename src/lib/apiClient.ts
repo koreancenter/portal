@@ -2,6 +2,10 @@ import type {
   Announcement,
   AnnouncementInput,
   AttachmentRef,
+  AttendanceRecord,
+  AttendanceStatus,
+  AttendanceTodo,
+  AttendanceWorkMode,
   AuthUser,
   ChatMessage,
   ChatMessageAttachment,
@@ -424,6 +428,74 @@ export const apiClient = {
     return apiFetch<{ ok: boolean }>('/api/push/subscriptions', {
       method: 'DELETE',
       body: JSON.stringify({ endpoint }),
+    });
+  },
+  getAttendanceOverview(today: string, month: string) {
+    const q = new URLSearchParams({ today, month });
+    return apiFetch<{
+      todayRecord: AttendanceRecord | null;
+      todayTodos: AttendanceTodo[];
+      previousUnfinishedCount: number;
+      myRecords: AttendanceRecord[];
+      teamTodayRecords: AttendanceRecord[];
+      teamMonthRecords: AttendanceRecord[];
+    }>(`/api/attendance?${q.toString()}`);
+  },
+  clockInAttendance(payload: {
+    workDate: string;
+    workMode: AttendanceWorkMode;
+    workLocationNote?: string;
+    status?: AttendanceStatus;
+  }) {
+    return apiFetch<{ record: AttendanceRecord }>('/api/attendance/clock-in', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  clockOutAttendance(payload: {
+    workDate: string;
+    breakMinutes?: number;
+    dailySummary?: string;
+  }) {
+    return apiFetch<{ record: AttendanceRecord }>('/api/attendance/clock-out', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateTodayAttendance(payload: {
+    workDate: string;
+    workMode?: AttendanceWorkMode;
+    workLocationNote?: string;
+    breakMinutes?: number;
+    dailySummary?: string;
+    status?: AttendanceStatus;
+  }) {
+    return apiFetch<{ record: AttendanceRecord }>('/api/attendance/today', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  createAttendanceTodo(workDate: string, title: string) {
+    return apiFetch<{ todo: AttendanceTodo }>('/api/attendance/todos', {
+      method: 'POST',
+      body: JSON.stringify({ workDate, title }),
+    });
+  },
+  updateAttendanceTodo(id: string, payload: { isDone?: boolean; title?: string }) {
+    return apiFetch<{ todo: AttendanceTodo }>(`/api/attendance/todos/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteAttendanceTodo(id: string) {
+    return apiFetch<{ ok: boolean }>(`/api/attendance/todos/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  carryOverAttendanceTodos(workDate: string) {
+    return apiFetch<{ todos: AttendanceTodo[]; addedCount: number }>('/api/attendance/todos/carry-over', {
+      method: 'POST',
+      body: JSON.stringify({ workDate }),
     });
   },
   markAnnouncementRead(id: string) {
