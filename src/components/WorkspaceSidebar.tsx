@@ -11,6 +11,7 @@ export interface WorkspaceNavItem {
   label: string;
   icon: React.ReactNode;
   badgeCount?: number;
+  section?: string;
 }
 
 const LOCALES: Locale[] = ['ko', 'en', 'id'];
@@ -48,31 +49,39 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
 }) => {
   const renderSidebarBody = (isMobile: boolean) => (
     <>
-      <nav aria-label={isMobile ? 'Mobile navigation' : 'Primary navigation'} className="flex-1 overflow-y-auto p-3 space-y-1">
-        {navItems.map((item) => {
+      <nav aria-label={isMobile ? 'Mobile navigation' : 'Primary navigation'} className="flex-1 overflow-y-auto p-3 space-y-0.5">
+        {navItems.map((item, index) => {
           const active = activeTab === item.id;
+          const prevSection = index > 0 ? navItems[index - 1].section : undefined;
+          const showSectionHeader = Boolean(item.section && item.section !== prevSection);
           return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                onSelectTab(item.id);
-                if (isMobile) onCloseMobile();
-              }}
-              className={`w-full flex items-center gap-3 rounded-md px-3 py-2.5 text-[15px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                active
-                  ? 'bg-[var(--kcn-accent-soft)] text-[var(--kcn-accent)] font-semibold'
-                  : 'text-[var(--kcn-text-muted)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-text)]'
-              }`}
-            >
-              <span aria-hidden="true">{item.icon}</span>
-              <span className="flex-1 text-left truncate">{item.label}</span>
-              {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
-                <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-[var(--kcn-accent)] px-1.5 font-mono text-[11px] font-bold text-[var(--kcn-accent-fg)]">
-                  {item.badgeCount > 99 ? '99+' : item.badgeCount}
-                </span>
+            <React.Fragment key={item.id}>
+              {showSectionHeader && (
+                <div className="pt-3.5 pb-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--kcn-text-subtle)] select-none">
+                  {item.section}
+                </div>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectTab(item.id);
+                  if (isMobile) onCloseMobile();
+                }}
+                className={`w-full flex items-center gap-3 rounded-md px-3 py-2 text-[14.5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-[var(--kcn-accent-soft)] text-[var(--kcn-accent)] font-semibold'
+                    : 'text-[var(--kcn-text-muted)] hover:bg-[var(--kcn-surface-alt)] hover:text-[var(--kcn-text)]'
+                }`}
+              >
+                <span aria-hidden="true">{item.icon}</span>
+                <span className="flex-1 text-left truncate">{item.label}</span>
+                {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                  <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-[var(--kcn-accent)] px-1.5 font-mono text-[11px] font-bold text-[var(--kcn-accent-fg)]">
+                    {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                  </span>
+                )}
+              </button>
+            </React.Fragment>
           );
         })}
       </nav>

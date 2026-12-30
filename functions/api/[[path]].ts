@@ -3161,6 +3161,21 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({ managers, rooms, totalUnread });
   }
 
+  if (path === '/api/messenger/unread-count' && method === 'GET') {
+    const row = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM chat_messages msg
+         JOIN chat_room_members crm ON crm.room_id = msg.room_id AND crm.member_id = ?
+         WHERE msg.sender_id != ?
+           AND msg.deleted_at IS NULL
+           AND (crm.last_read_at IS NULL OR msg.created_at > crm.last_read_at)`
+      )
+      .bind(user.id, user.id)
+      .first<{ cnt: number }>();
+    return json({ totalUnread: Number(row?.cnt) || 0 });
+  }
+
   if (path === '/api/messenger/managers' && method === 'POST') {
     if (!isAdmin) return json({ error: 'Only super administrators can designate messenger managers.' }, 403);
     const body = await readJsonObject(request);
@@ -3395,24 +3410,42 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       .first();
     if (!membership) return json({ error: 'You are not a member of this chat room.' }, 403);
 
+    const after = url.searchParams.get('after')?.trim() || '';
+    const isIncremental = Boolean(after);
+
     const [msgRes, memRes, reactRes] = await Promise.all([
-      db
-        .prepare('SELECT * FROM chat_messages WHERE room_id = ? ORDER BY created_at ASC, id ASC LIMIT 200')
-        .bind(roomId)
-        .all<Record<string, unknown>>(),
+      isIncremental
+        ? db
+            .prepare('SELECT * FROM chat_messages WHERE room_id = ? AND created_at > ? ORDER BY created_at ASC, id ASC LIMIT 200')
+            .bind(roomId, after)
+            .all<Record<string, unknown>>()
+        : db
+            .prepare('SELECT * FROM chat_messages WHERE room_id = ? ORDER BY created_at ASC, id ASC LIMIT 200')
+            .bind(roomId)
+            .all<Record<string, unknown>>(),
       db
         .prepare('SELECT * FROM chat_room_members WHERE room_id = ? ORDER BY joined_at ASC')
         .bind(roomId)
         .all<Record<string, unknown>>(),
-      db
-        .prepare(
-          `SELECT r.message_id, r.member_id, r.emoji
-           FROM chat_message_reactions r
-           JOIN chat_messages m ON m.id = r.message_id
-           WHERE m.room_id = ?`
-        )
-        .bind(roomId)
-        .all<{ message_id: string; member_id: string; emoji: string }>(),
+      isIncremental
+        ? db
+            .prepare(
+              `SELECT r.message_id, r.member_id, r.emoji
+               FROM chat_message_reactions r
+               JOIN chat_messages m ON m.id = r.message_id
+               WHERE m.room_id = ? AND m.created_at > ?`
+            )
+            .bind(roomId, after)
+            .all<{ message_id: string; member_id: string; emoji: string }>()
+        : db
+            .prepare(
+              `SELECT r.message_id, r.member_id, r.emoji
+               FROM chat_message_reactions r
+               JOIN chat_messages m ON m.id = r.message_id
+               WHERE m.room_id = ?`
+            )
+            .bind(roomId)
+            .all<{ message_id: string; member_id: string; emoji: string }>(),
     ]);
 
     const reactionsByMsg = new Map<string, Map<string, string[]>>();
@@ -3458,6 +3491,7 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     return json({
       messages,
       members: memRes.results.map(mapChatRoomMember),
+      incremental: isIncremental,
     });
   }
 

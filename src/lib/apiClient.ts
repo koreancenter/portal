@@ -267,6 +267,9 @@ export const apiClient = {
       totalUnread: number;
     }>('/api/messenger/bootstrap');
   },
+  getMessengerUnreadCount() {
+    return apiFetch<{ totalUnread: number }>('/api/messenger/unread-count');
+  },
   addMessengerManager(memberId: string) {
     return apiFetch<{ managers: MessengerManager[] }>('/api/messenger/managers', {
       method: 'POST',
@@ -310,9 +313,10 @@ export const apiClient = {
       { method: 'DELETE' }
     );
   },
-  listChatMessages(roomId: string) {
-    return apiFetch<{ messages: ChatMessage[]; members: ChatRoomMember[] }>(
-      `/api/messenger/rooms/${encodeURIComponent(roomId)}/messages`
+  listChatMessages(roomId: string, after?: string) {
+    const query = after ? `?after=${encodeURIComponent(after)}` : '';
+    return apiFetch<{ messages: ChatMessage[]; members: ChatRoomMember[]; incremental?: boolean }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/messages${query}`
     );
   },
   sendChatMessage(

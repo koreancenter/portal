@@ -237,7 +237,7 @@ export default function App() {
     const refreshUnread = () => {
       if (document.visibilityState !== 'visible') return;
       apiClient
-        .getMessengerBootstrap()
+        .getMessengerUnreadCount()
         .then((res) => {
           if (!active) return;
           if (prevUnread !== null && res.totalUnread > prevUnread && activeTab !== 'messenger') {
@@ -898,32 +898,106 @@ export default function App() {
     ? designLibraries[designGroupCode] ?? designLibrary
     : designLibrary;
 
+  const unreadAnnouncementsCount = announcements.filter(
+    (a) => a.status === 'published' && !a.readAt
+  ).length;
+
+  const pendingApprovalsCount = documents.filter(
+    (doc) =>
+      doc.status === 'pending_approval' &&
+      doc.approvalSteps.some(
+        (step) =>
+          step.status === 'pending' &&
+          (user.role === 'admin' || step.approverId === user.id)
+      )
+  ).length;
+
   const navItems: WorkspaceNavItem[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+    // Section: 소통 · 일정
+    {
+      id: 'announcements',
+      label: t.announcements.title,
+      icon: <Bell className="w-[18px] h-[18px]" />,
+      badgeCount: unreadAnnouncementsCount,
+      section: t.nav.sectionComm,
+    },
     {
       id: 'messenger',
       label: t.nav.messenger,
       icon: <MessageSquare className="w-[18px] h-[18px]" />,
       badgeCount: messengerUnreadCount,
+      section: t.nav.sectionComm,
     },
-    { id: 'schedule', label: t.nav.schedule, icon: <CalendarDays className="w-[18px] h-[18px]" /> },
-    { id: 'announcements', label: t.announcements.title, icon: <Bell className="w-[18px] h-[18px]" /> },
-    ...(canManageGroups
-      ? [{ id: 'groups' as const, label: t.nav.groups, icon: <FolderCog className="w-[18px] h-[18px]" /> }]
-      : []),
-    { id: 'members', label: t.nav.members, icon: <Users className="w-[18px] h-[18px]" /> },
-    { id: 'documents', label: t.nav.documents, icon: <FileText className="w-[18px] h-[18px]" /> },
+    {
+      id: 'schedule',
+      label: t.nav.schedule,
+      icon: <CalendarDays className="w-[18px] h-[18px]" />,
+      section: t.nav.sectionComm,
+    },
+    // Section: 공문 · 재무
+    {
+      id: 'documents',
+      label: t.nav.documents,
+      icon: <FileText className="w-[18px] h-[18px]" />,
+      badgeCount: pendingApprovalsCount,
+      section: t.nav.sectionWork,
+    },
     ...(canCompose
       ? [
-          ...(canManageDesign
-            ? [{ id: 'design' as const, label: t.nav.design, icon: <Palette className="w-[18px] h-[18px]" /> }]
-            : []),
-          { id: 'composer' as const, label: t.nav.composer, icon: <PenTool className="w-[18px] h-[18px]" /> },
+          {
+            id: 'composer' as const,
+            label: t.nav.composer,
+            icon: <PenTool className="w-[18px] h-[18px]" />,
+            section: t.nav.sectionWork,
+          },
         ]
       : []),
-    { id: 'finance', label: t.nav.finance, icon: <Wallet className="w-[18px] h-[18px]" /> },
-    { id: 'invoices', label: t.nav.invoices, icon: <Receipt className="w-[18px] h-[18px]" /> },
-    { id: 'settings', label: t.nav.settings, icon: <Shield className="w-[18px] h-[18px]" /> },
+    {
+      id: 'finance',
+      label: t.nav.finance,
+      icon: <Wallet className="w-[18px] h-[18px]" />,
+      section: t.nav.sectionWork,
+    },
+    {
+      id: 'invoices',
+      label: t.nav.invoices,
+      icon: <Receipt className="w-[18px] h-[18px]" />,
+      section: t.nav.sectionWork,
+    },
+    // Section: 조직 · 설정
+    {
+      id: 'members',
+      label: t.nav.members,
+      icon: <Users className="w-[18px] h-[18px]" />,
+      section: t.nav.sectionAdmin,
+    },
+    ...(canManageGroups
+      ? [
+          {
+            id: 'groups' as const,
+            label: t.nav.groups,
+            icon: <FolderCog className="w-[18px] h-[18px]" />,
+            section: t.nav.sectionAdmin,
+          },
+        ]
+      : []),
+    ...(canCompose && canManageDesign
+      ? [
+          {
+            id: 'design' as const,
+            label: t.nav.design,
+            icon: <Palette className="w-[18px] h-[18px]" />,
+            section: t.nav.sectionAdmin,
+          },
+        ]
+      : []),
+    {
+      id: 'settings',
+      label: t.nav.settings,
+      icon: <Shield className="w-[18px] h-[18px]" />,
+      section: t.nav.sectionAdmin,
+    },
   ];
 
   const handleSelectTab = (tab: WorkspaceTab) => {

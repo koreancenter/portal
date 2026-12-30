@@ -4344,6 +4344,26 @@ async function startServer(): Promise<void> {
     res.json({ managers: store.messengerManagers, rooms, totalUnread });
   });
 
+  app.get('/api/messenger/unread-count', requireAuth(store), (req: AuthedRequest, res) => {
+    const userId = req.authUser!.id;
+    let totalUnread = 0;
+    for (const room of store.chatRooms) {
+      const me = room.members.find((m) => m.memberId === userId);
+      if (!me) continue;
+      for (const msg of store.chatMessages) {
+        if (
+          msg.roomId === room.id &&
+          msg.senderId !== userId &&
+          !msg.deletedAt &&
+          (!me.lastReadAt || msg.createdAt > me.lastReadAt)
+        ) {
+          totalUnread += 1;
+        }
+      }
+    }
+    res.json({ totalUnread });
+  });
+
   app.post('/api/messenger/managers', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
     const memberId = typeof req.body?.memberId === 'string' ? req.body.memberId.trim() : '';
     const member = store.members.find((m) => m.id === memberId && m.status === 'active');
@@ -4520,8 +4540,11 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'You are not a member of this chat room.' });
       return;
     }
-    const messages = store.chatMessages.filter((m) => m.roomId === room.id);
-    res.json({ messages, members: room.members });
+    const after = typeof req.query.after === 'string' ? req.query.after.trim() : '';
+    const messages = store.chatMessages.filter(
+      (m) => m.roomId === room.id && (!after || m.createdAt > after)
+    );
+    res.json({ messages, members: room.members, incremental: Boolean(after) });
   });
 
   app.post('/api/messenger/rooms/:id/messages', requireAuth(store), (req: AuthedRequest, res) => {

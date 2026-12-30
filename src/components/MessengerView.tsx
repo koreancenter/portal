@@ -185,6 +185,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   const [editingBody, setEditingBody] = useState('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const latestMessageAtRef = useRef<string | undefined>(undefined);
 
   // Modals
   const [meetingModalOpen, setMeetingModalOpen] = useState(false);
@@ -260,19 +261,42 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   }, [onUnreadCountChange]);
 
   const loadMessages = useCallback(
-    async (roomId: string, markRead = true) => {
+    async (roomId: string, markRead = true, incremental = false) => {
       try {
-        const cached = await localDb.getChatMessages(roomId);
-        if (cached.length > 0) {
-          setMessages((prev) => (prev.length === 0 ? cached : prev));
+        if (!incremental) {
+          const cached = await localDb.getChatMessages(roomId);
+          if (cached.length > 0) {
+            setMessages((prev) => (prev.length === 0 ? cached : prev));
+          }
         }
-        const res = await apiClient.listChatMessages(roomId);
-        setMessages(res.messages);
-        setRoomMembers(res.members);
-        await localDb.saveChatMessages(roomId, res.messages);
-        if (markRead) {
-          const lastMsg = res.messages[res.messages.length - 1];
-          const readRes = await apiClient.markChatRoomRead(roomId, lastMsg?.id);
+        const afterCursor = incremental ? latestMessageAtRef.current : undefined;
+        const res = await apiClient.listChatMessages(roomId, afterCursor);
+        let latestMsgId: string | undefined;
+
+        if (incremental && afterCursor) {
+          setRoomMembers(res.members);
+          if (res.messages.length > 0) {
+            setMessages((prev) => {
+              const existingIds = new Set(prev.map((item) => item.id));
+              const appended = res.messages.filter((item) => !existingIds.has(item.id));
+              if (appended.length === 0) return prev;
+              const merged = [...prev, ...appended];
+              latestMessageAtRef.current = merged[merged.length - 1]?.createdAt;
+              void localDb.saveChatMessages(roomId, merged);
+              return merged;
+            });
+            latestMsgId = res.messages[res.messages.length - 1]?.id;
+          }
+        } else {
+          setMessages(res.messages);
+          setRoomMembers(res.members);
+          latestMessageAtRef.current = res.messages[res.messages.length - 1]?.createdAt;
+          latestMsgId = res.messages[res.messages.length - 1]?.id;
+          await localDb.saveChatMessages(roomId, res.messages);
+        }
+
+        if (markRead && (!incremental || res.messages.length > 0)) {
+          const readRes = await apiClient.markChatRoomRead(roomId, latestMsgId);
           setRooms((prev) => {
             const next = prev.map((r) => (r.id === roomId ? { ...r, unreadCount: 0 } : r));
             onUnreadCountChange?.(next.reduce((sum, r) => sum + r.unreadCount, 0));
@@ -281,13 +305,15 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
           setRoomMembers((prev) =>
             prev.map((rm) =>
               rm.memberId === currentUser.id
-                ? { ...rm, lastReadAt: readRes.lastReadAt, lastReadMessageId: lastMsg?.id ?? rm.lastReadMessageId }
+                ? { ...rm, lastReadAt: readRes.lastReadAt, lastReadMessageId: latestMsgId ?? rm.lastReadMessageId }
                 : rm
             )
           );
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load messages.');
+        if (!incremental) {
+          setError(err instanceof Error ? err.message : 'Failed to load messages.');
+        }
       }
     },
     [currentUser.id, onUnreadCountChange]
@@ -299,10 +325,11 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
 
   useEffect(() => {
     if (!activeRoomId) return;
+    latestMessageAtRef.current = undefined;
     setReplyToMessage(null);
     setMessageSearch('');
     setShowMessageSearch(false);
-    void loadMessages(activeRoomId, true);
+    void loadMessages(activeRoomId, true, false);
   }, [activeRoomId, loadMessages]);
 
   // Auto-scroll on new messages
@@ -310,18 +337,18 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, activeRoomId]);
 
-  // Smart polling (active room every 4s, room list every 12s while tab is visible)
+  // Smart incremental polling (active room every 4s using ?after=, room list every 15s while tab is visible)
   useEffect(() => {
     const msgTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible' && activeRoomId) {
-        void loadMessages(activeRoomId, true);
+        void loadMessages(activeRoomId, true, true);
       }
     }, 4000);
     const roomTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void loadBootstrap();
       }
-    }, 12000);
+    }, 15000);
     return () => {
       window.clearInterval(msgTimer);
       window.clearInterval(roomTimer);
@@ -442,6 +469,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
       });
       setMessages((prev) => {
         const next = [...prev, res.message];
+        latestMessageAtRef.current = res.message.createdAt;
         void localDb.saveChatMessages(activeRoomId, next);
         return next;
       });
