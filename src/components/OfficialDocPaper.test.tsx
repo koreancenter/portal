@@ -418,7 +418,8 @@ test('header and footer background images render with opacity, fit mode, and ful
   assert.ok(markup.includes('data-testid="header-background-layer"'));
   assert.ok(markup.includes('data:image/png;base64,HHHH'));
   assert.ok(markup.includes('opacity:0.4'));
-  assert.ok(markup.includes('-mx-11 -mt-11 px-11 pt-11'));
+  assert.ok(markup.includes('-mx-11 -mt-11 px-11 py-8'));
+  assert.ok(markup.includes('flex flex-col justify-center'));
 
   assert.ok(markup.includes('data-testid="footer-background-layer"'));
   assert.ok(markup.includes('data:image/png;base64,FFFF'));

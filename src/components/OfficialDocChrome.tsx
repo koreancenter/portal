@@ -59,7 +59,7 @@ function getSectionBgFitClass(fit?: DesignBackgroundFit): string {
 
 function getHeaderBleedClass(density: DocumentDesign['density'], fullBleed: boolean): string {
   if (!fullBleed) return '';
-  return density === 'compact' ? '-mx-8 -mt-8 px-8 pt-8' : '-mx-11 -mt-11 px-11 pt-11';
+  return density === 'compact' ? '-mx-8 -mt-8 px-8 py-6' : '-mx-11 -mt-11 px-11 py-8';
 }
 
 function getFooterBleedClass(density: DocumentDesign['density'], fullBleed: boolean): string {
@@ -305,9 +305,11 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
     const hasHtml = hasMeaningfulSectionHtml(safeCustomHeaderHtml);
     return (
       <header
-        className={`relative overflow-hidden ${headerBleedClass} ${
-          safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[84px]' : ''
-        } ${design.headerShowDivider !== false ? 'border-b-2 border-neutral-900 pb-4' : 'pb-3'}`}
+        className={`relative flex flex-col justify-center overflow-hidden ${
+          headerFullBleed ? headerBleedClass : safeHeaderBgUrl ? 'px-4 py-6' : 'pt-1 pb-4'
+        } ${
+          safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[96px]' : ''
+        } ${design.headerShowDivider !== false ? 'border-b-2 border-neutral-900' : ''}`}
       >
         <DocSectionBackgroundLayer
           imageUrl={safeHeaderBgUrl}
@@ -315,7 +317,7 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
           fit={design.headerBgFit}
           testId="header-background-layer"
         />
-        <div className="relative z-10">
+        <div className="relative z-10 w-full">
         {headerLogoPos === 'center' || !hasHtml ? (
           <div className="space-y-2.5">
             {safeHeaderLogoUrl && (
@@ -680,9 +682,11 @@ export const DocKrOfficialHeader: React.FC<{
     return (
       <header
         data-testid="kr-official-custom-header"
-        className={`relative overflow-hidden ${headerBleedClass} ${
-          safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[84px]' : ''
-        } ${design.headerShowDivider === true ? 'border-b border-neutral-300 pb-3' : 'pb-3'}`}
+        className={`relative flex flex-col justify-center overflow-hidden ${
+          headerFullBleed ? headerBleedClass : safeHeaderBgUrl ? 'px-4 py-6' : 'pt-1 pb-4'
+        } ${
+          safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[96px]' : ''
+        } ${design.headerShowDivider === true ? 'border-b border-neutral-300' : ''}`}
       >
         <DocSectionBackgroundLayer
           imageUrl={safeHeaderBgUrl}
@@ -690,7 +694,7 @@ export const DocKrOfficialHeader: React.FC<{
           fit={design.headerBgFit}
           testId="header-background-layer"
         />
-        <div className="relative z-10">
+        <div className="relative z-10 w-full">
           <DocCustomHeaderBlock
             safeHeaderLogoUrl={safeHeaderLogoUrl}
             safeCustomHeaderHtml={safeCustomHeaderHtml}
@@ -759,9 +763,11 @@ export const DocKopSuratHeader: React.FC<{
     return (
       <header data-testid="id-kop-surat-header" className="pb-1">
         <div
-          className={`relative overflow-hidden ${headerBleedClass} ${
-            safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[84px]' : ''
-          } pb-3`}
+          className={`relative flex flex-col justify-center overflow-hidden ${
+            headerFullBleed ? headerBleedClass : safeHeaderBgUrl ? 'px-4 py-6' : 'pt-1 pb-4'
+          } ${
+            safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[96px]' : ''
+          }`}
         >
           <DocSectionBackgroundLayer
             imageUrl={safeHeaderBgUrl}
@@ -769,7 +775,7 @@ export const DocKopSuratHeader: React.FC<{
             fit={design.headerBgFit}
             testId="header-background-layer"
           />
-          <div className="relative z-10">
+          <div className="relative z-10 w-full">
             <DocCustomHeaderBlock
               safeHeaderLogoUrl={safeHeaderLogoUrl}
               safeCustomHeaderHtml={safeCustomHeaderHtml}
