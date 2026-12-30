@@ -100,6 +100,7 @@ import {
   isInvoiceStatus,
 } from '../../src/utils/invoice';
 import { buildDmKey } from '../../src/utils/messenger';
+import { extractEndpointOrigin, sendWebPushTickle } from '../../src/utils/webPush';
 
 interface D1PreparedStatement {
   bind: (...values: unknown[]) => D1PreparedStatement;
@@ -137,6 +138,9 @@ interface CloudflareEnv {
   SESSION_SECRET?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 interface AuthSession extends AuthUser {
@@ -3510,6 +3514,49 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       deletedAt: null,
       createdAt: now,
     };
+
+    // Best-effort privacy-preserving Web Push tickle to unmuted room members
+    const vapidPublic = env.VAPID_PUBLIC_KEY?.trim();
+    const vapidPrivate = env.VAPID_PRIVATE_KEY?.trim();
+    if (vapidPublic && vapidPrivate) {
+      try {
+        const subRows = await db
+          .prepare(
+            `SELECT ps.id, ps.endpoint, ps.p256dh, ps.auth
+             FROM push_subscriptions ps
+             JOIN chat_room_members crm ON crm.member_id = ps.member_id
+             WHERE crm.room_id = ? AND crm.member_id != ? AND crm.muted = 0`
+          )
+          .bind(roomId, user.id)
+          .all<{ id: string; endpoint: string; p256dh: string; auth: string }>();
+        const vapidConfig = {
+          publicKey: vapidPublic,
+          privateKey: vapidPrivate,
+          subject: env.VAPID_SUBJECT?.trim() || resolveSafeAppOrigin(env.APP_URL),
+        };
+        const results = await Promise.all(
+          subRows.results.slice(0, 20).map(async (sub) => {
+            const res = await sendWebPushTickle(sub, vapidConfig).catch(() => ({
+              ok: false,
+              status: 0,
+              expired: false,
+            }));
+            return { id: sub.id, expired: res.expired };
+          })
+        );
+        const expiredIds = results.filter((r) => r.expired).map((r) => r.id);
+        if (expiredIds.length > 0) {
+          await db.batch(
+            expiredIds.map((subId) =>
+              db.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(subId)
+            )
+          );
+        }
+      } catch {
+        // Non-fatal: push delivery never blocks message creation
+      }
+    }
+
     return json({ message }, 201);
   }
 
@@ -3524,6 +3571,48 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
       .bind(messageId, now, roomId, user.id)
       .run();
     return json({ ok: true, lastReadAt: now });
+  }
+
+  const chatRoomPinMatch = /^\/api\/messenger\/rooms\/([A-Za-z0-9_-]+)\/pin$/.exec(path);
+  if (chatRoomPinMatch && method === 'POST') {
+    const roomId = chatRoomPinMatch[1];
+    const roomRow = await db.prepare('SELECT room_type FROM chat_rooms WHERE id = ?').bind(roomId).first<{ room_type: string }>();
+    if (!roomRow) return json({ error: 'Chat room not found.' }, 404);
+    const membership = await db
+      .prepare('SELECT role FROM chat_room_members WHERE room_id = ? AND member_id = ?')
+      .bind(roomId, user.id)
+      .first<{ role: string }>();
+    if (!membership) return json({ error: 'Permission denied.' }, 403);
+    if (roomRow.room_type === 'meeting' && membership.role !== 'owner' && !(await canManageRoomsForUser())) {
+      return json({ error: 'Only room owner or messenger manager can pin messages.' }, 403);
+    }
+    const body = await readJsonObject(request);
+    const messageId = typeof body?.messageId === 'string' && body.messageId.trim() ? body.messageId.trim() : null;
+    if (messageId) {
+      const exists = await db
+        .prepare('SELECT id FROM chat_messages WHERE id = ? AND room_id = ? AND deleted_at IS NULL')
+        .bind(messageId, roomId)
+        .first();
+      if (!exists) return json({ error: 'Message not found in this room.' }, 404);
+    }
+    await db
+      .prepare('UPDATE chat_rooms SET pinned_message_id = ?, updated_at = ? WHERE id = ?')
+      .bind(messageId, new Date().toISOString(), roomId)
+      .run();
+    return json({ pinnedMessageId: messageId });
+  }
+
+  const chatRoomMuteMatch = /^\/api\/messenger\/rooms\/([A-Za-z0-9_-]+)\/mute$/.exec(path);
+  if (chatRoomMuteMatch && method === 'POST') {
+    const roomId = chatRoomMuteMatch[1];
+    const body = await readJsonObject(request);
+    const muted = Boolean(body?.muted);
+    const result = await db
+      .prepare('UPDATE chat_room_members SET muted = ? WHERE room_id = ? AND member_id = ?')
+      .bind(muted ? 1 : 0, roomId, user.id)
+      .run();
+    if (!result.meta?.changes) return json({ error: 'Chat room membership not found.' }, 404);
+    return json({ muted });
   }
 
   const chatMessageReactionMatch = /^\/api\/messenger\/messages\/([A-Za-z0-9_-]+)\/reactions$/.exec(path);
@@ -3690,6 +3779,52 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         'Cache-Control': 'private, max-age=3600',
       },
     });
+  }
+
+  // ==================== Web Push Subscriptions (Phase C-4) ====================
+  if (path === '/api/push/vapid-public-key' && method === 'GET') {
+    const publicKey = env.VAPID_PUBLIC_KEY?.trim() || null;
+    const enabled = Boolean(publicKey && env.VAPID_PRIVATE_KEY?.trim());
+    return json({ publicKey, enabled });
+  }
+
+  if (path === '/api/push/subscriptions' && method === 'POST') {
+    const body = await readJsonObject(request);
+    if (!body) return json({ error: 'Push subscription payload must be a JSON object.' }, 400);
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    const p256dh = typeof body.p256dh === 'string' ? body.p256dh.trim() : '';
+    const auth = typeof body.auth === 'string' ? body.auth.trim() : '';
+    const userAgent = typeof body.userAgent === 'string' ? body.userAgent.trim().slice(0, 180) : '';
+    if (!extractEndpointOrigin(endpoint) || !p256dh || !auth) {
+      return json({ error: 'Valid HTTPS push endpoint and keys are required.' }, 400);
+    }
+    const now = new Date().toISOString();
+    const id = `push-${Date.now()}-${toHex(crypto.getRandomValues(new Uint8Array(4)))}`;
+    await db
+      .prepare(
+        `INSERT INTO push_subscriptions (id, member_id, endpoint, p256dh, auth, user_agent, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           member_id = excluded.member_id,
+           p256dh = excluded.p256dh,
+           auth = excluded.auth,
+           user_agent = excluded.user_agent,
+           updated_at = excluded.updated_at`
+      )
+      .bind(id, user.id, endpoint, p256dh, auth, userAgent, now, now)
+      .run();
+    return json({ ok: true }, 201);
+  }
+
+  if (path === '/api/push/subscriptions' && method === 'DELETE') {
+    const body = await readJsonObject(request);
+    const endpoint = typeof body?.endpoint === 'string' ? body.endpoint.trim() : '';
+    if (!endpoint) return json({ error: 'endpoint is required.' }, 400);
+    await db
+      .prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND member_id = ?')
+      .bind(endpoint, user.id)
+      .run();
+    return json({ ok: true });
   }
 
   if (path === '/api/announcements' && method === 'GET') {

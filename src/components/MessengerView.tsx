@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
+  BellRing,
   CalendarDays,
   Check,
   CheckCheck,
@@ -12,8 +15,11 @@ import {
   LogOut,
   MessageSquare,
   Pencil,
+  Pin,
   Plus,
   Receipt,
+  Reply,
+  Search,
   Send,
   ShieldCheck,
   Smile,
@@ -24,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import { apiClient } from '../lib/apiClient';
+import { localDb } from '../lib/localDb';
 import type {
   AuthUser,
   ChatEntityRef,
@@ -47,6 +54,12 @@ import {
   groupMembersByBranch,
   QUICK_REACTION_EMOJIS,
 } from '../utils/messenger';
+import {
+  disableDesktopAndMobilePush,
+  enableDesktopAndMobilePush,
+  getCurrentPushState,
+  type PushSupportState,
+} from '../utils/pushClient';
 import { SlashEntityPicker } from './SlashEntityPicker';
 import { Badge, Button, Input, Modal, PageHeader, Select } from './ui';
 
@@ -152,9 +165,12 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   const [memberSearch, setMemberSearch] = useState('');
   const [showMembersPanel, setShowMembersPanel] = useState(true);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [showMessageSearch, setShowMessageSearch] = useState(false);
+  const [messageSearch, setMessageSearch] = useState('');
 
   // Composer
   const [draft, setDraft] = useState('');
+  const [replyToMessage, setReplyToMessage] = useState<ChatMessage | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<ChatMessageAttachment[]>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [sending, setSending] = useState(false);
@@ -181,6 +197,25 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [inviteSelection, setInviteSelection] = useState<string[]>([]);
   const [managersModalOpen, setManagersModalOpen] = useState(false);
+  const [pushState, setPushState] = useState<PushSupportState>('unsupported');
+  const [pushBusy, setPushBusy] = useState(false);
+
+  useEffect(() => {
+    void getCurrentPushState().then(setPushState);
+  }, []);
+
+  const handleTogglePush = async () => {
+    setPushBusy(true);
+    try {
+      const next =
+        pushState === 'enabled'
+          ? await disableDesktopAndMobilePush()
+          : await enableDesktopAndMobilePush();
+      setPushState(next);
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const managerIdSet = useMemo(
     () => new Set(managers.map((mgr) => mgr.memberId)),
@@ -208,10 +243,15 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
 
   const loadBootstrap = useCallback(async () => {
     try {
+      const cachedRooms = await localDb.getChatRooms();
+      if (cachedRooms.length > 0) {
+        setRooms((prev) => (prev.length === 0 ? cachedRooms : prev));
+      }
       const res = await apiClient.getMessengerBootstrap();
       setManagers(res.managers);
       setRooms(res.rooms);
       onUnreadCountChange?.(res.totalUnread);
+      await localDb.saveChatRooms(res.rooms);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load messenger.');
     } finally {
@@ -222,9 +262,14 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   const loadMessages = useCallback(
     async (roomId: string, markRead = true) => {
       try {
+        const cached = await localDb.getChatMessages(roomId);
+        if (cached.length > 0) {
+          setMessages((prev) => (prev.length === 0 ? cached : prev));
+        }
         const res = await apiClient.listChatMessages(roomId);
         setMessages(res.messages);
         setRoomMembers(res.members);
+        await localDb.saveChatMessages(roomId, res.messages);
         if (markRead) {
           const lastMsg = res.messages[res.messages.length - 1];
           const readRes = await apiClient.markChatRoomRead(roomId, lastMsg?.id);
@@ -254,6 +299,9 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
 
   useEffect(() => {
     if (!activeRoomId) return;
+    setReplyToMessage(null);
+    setMessageSearch('');
+    setShowMessageSearch(false);
     void loadMessages(activeRoomId, true);
   }, [activeRoomId, loadMessages]);
 
@@ -390,9 +438,15 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         body: draft.trim(),
         messageType,
         attachments: pendingAttachments,
+        replyToMessageId: replyToMessage?.id ?? null,
       });
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => {
+        const next = [...prev, res.message];
+        void localDb.saveChatMessages(activeRoomId, next);
+        return next;
+      });
       setDraft('');
+      setReplyToMessage(null);
       setPendingAttachments([]);
       setShowEmojiPicker(false);
       setSlashPickerOpen(false);
@@ -525,6 +579,46 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     }
   };
 
+  const handlePinMessage = async (messageId: string | null) => {
+    if (!activeRoomId) return;
+    setError(null);
+    try {
+      const res = await apiClient.pinChatMessage(activeRoomId, messageId);
+      setRooms((prev) =>
+        prev.map((r) => (r.id === activeRoomId ? { ...r, pinnedMessageId: res.pinnedMessageId } : r))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to pin message.');
+    }
+  };
+
+  const handleToggleMute = async () => {
+    if (!activeRoomId) return;
+    const me = roomMembers.find((rm) => rm.memberId === currentUser.id);
+    const nextMuted = !Boolean(me?.muted);
+    setError(null);
+    try {
+      const res = await apiClient.setChatRoomMuted(activeRoomId, nextMuted);
+      setRoomMembers((prev) =>
+        prev.map((rm) => (rm.memberId === currentUser.id ? { ...rm, muted: res.muted } : rm))
+      );
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === activeRoomId
+            ? {
+                ...r,
+                members: r.members.map((rm) =>
+                  rm.memberId === currentUser.id ? { ...rm, muted: res.muted } : rm
+                ),
+              }
+            : r
+        )
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update mute setting.');
+    }
+  };
+
   const filteredRooms = useMemo(() => {
     const q = roomSearch.trim().toLowerCase();
     if (!q) return rooms;
@@ -562,6 +656,37 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     return me?.role === 'owner' || canCreateMeeting;
   }, [activeRoom, roomMembers, currentUser.id, canCreateMeeting]);
 
+  const canPinActiveRoom = useMemo(() => {
+    if (!activeRoom) return false;
+    if (activeRoom.roomType === 'dm') return true;
+    return canInviteActiveRoom;
+  }, [activeRoom, canInviteActiveRoom]);
+
+  const isActiveRoomMuted = useMemo(() => {
+    const me = roomMembers.find((rm) => rm.memberId === currentUser.id);
+    return Boolean(me?.muted);
+  }, [roomMembers, currentUser.id]);
+
+  const messageById = useMemo(
+    () => new Map(messages.map((msg) => [msg.id, msg])),
+    [messages]
+  );
+
+  const pinnedMessage = useMemo(
+    () => (activeRoom?.pinnedMessageId ? messageById.get(activeRoom.pinnedMessageId) ?? null : null),
+    [activeRoom?.pinnedMessageId, messageById]
+  );
+
+  const visibleMessages = useMemo(() => {
+    const q = messageSearch.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter(
+      (msg) =>
+        !msg.deletedAt &&
+        `${msg.senderName} ${msg.body}`.toLowerCase().includes(q)
+    );
+  }, [messages, messageSearch]);
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -569,6 +694,25 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         subtitle={m.subtitle}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
+            {pushState !== 'unsupported' && (
+              <Button
+                variant={pushState === 'enabled' ? 'secondary' : 'ghost'}
+                size="sm"
+                loading={pushBusy}
+                disabled={pushState === 'denied'}
+                onClick={() => void handleTogglePush()}
+              >
+                <BellRing
+                  className={`w-4 h-4 ${pushState === 'enabled' ? 'text-[var(--kcn-ok)]' : ''}`}
+                  aria-hidden="true"
+                />
+                {pushState === 'enabled'
+                  ? m.pushEnabledBtn
+                  : pushState === 'denied'
+                    ? m.pushDeniedLabel
+                    : m.pushEnableBtn}
+              </Button>
+            )}
             {currentUser.role === 'admin' && (
               <Button variant="secondary" size="sm" onClick={() => setManagersModalOpen(true)}>
                 <ShieldCheck className="w-4 h-4" aria-hidden="true" />
@@ -652,7 +796,10 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                           {title}
                         </span>
                       </div>
-                      <span className="font-mono text-[11px] text-[var(--kcn-text-subtle)] shrink-0">
+                      <span className="font-mono text-[11px] text-[var(--kcn-text-subtle)] shrink-0 inline-flex items-center gap-1">
+                        {room.members.find((rm) => rm.memberId === currentUser.id)?.muted && (
+                          <BellOff className="w-3 h-3 opacity-70" aria-label={m.mutedBadge} />
+                        )}
                         {formatShortTime(room.lastMessageAt || room.updatedAt)}
                       </span>
                     </div>
@@ -704,32 +851,113 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                   )}
                 </div>
 
-                {activeRoom.roomType === 'meeting' && (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {canInviteActiveRoom && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setInviteSelection([]);
-                          setInviteModalOpen(true);
-                        }}
-                      >
-                        <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                        {m.inviteMembersBtn}
-                      </Button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    title={m.searchMessagesPlaceholder}
+                    aria-label={m.searchMessagesPlaceholder}
+                    onClick={() => {
+                      setShowMessageSearch((prev) => {
+                        if (prev) setMessageSearch('');
+                        return !prev;
+                      });
+                    }}
+                    className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
+                      showMessageSearch
+                        ? 'border-[var(--kcn-accent)] bg-[var(--kcn-accent-soft)] text-[var(--kcn-accent)]'
+                        : 'border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
+                    }`}
+                  >
+                    <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    title={isActiveRoomMuted ? m.unmuteBtn : m.muteBtn}
+                    aria-label={isActiveRoomMuted ? m.unmuteBtn : m.muteBtn}
+                    onClick={() => void handleToggleMute()}
+                    className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
+                      isActiveRoomMuted
+                        ? 'border-[var(--kcn-warn)]/50 bg-[var(--kcn-warn)]/10 text-[var(--kcn-warn)]'
+                        : 'border-[var(--kcn-border)] text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)]'
+                    }`}
+                  >
+                    {isActiveRoomMuted ? (
+                      <BellOff className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Bell className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
-                    <Button variant="ghost" size="sm" onClick={() => void handleLeaveRoom()}>
-                      <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                      {m.leaveRoomBtn}
-                    </Button>
-                  </div>
-                )}
+                  </button>
+                  {activeRoom.roomType === 'meeting' && (
+                    <>
+                      {canInviteActiveRoom && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setInviteSelection([]);
+                            setInviteModalOpen(true);
+                          }}
+                        >
+                          <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                          {m.inviteMembersBtn}
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="sm" onClick={() => void handleLeaveRoom()}>
+                        <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                        {m.leaveRoomBtn}
+                      </Button>
+                    </>
+                  )}
+                </div>
               </div>
+
+              {/* Optional In-Room Search Bar */}
+              {showMessageSearch && (
+                <div className="px-4 py-2 border-b border-[var(--kcn-border)] bg-[var(--kcn-surface-alt)]/50">
+                  <Input
+                    type="search"
+                    autoFocus
+                    placeholder={m.searchMessagesPlaceholder}
+                    value={messageSearch}
+                    onChange={(e) => setMessageSearch(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {/* Pinned Message Banner */}
+              {pinnedMessage && !pinnedMessage.deletedAt && (
+                <div className="px-4 py-2 border-b border-[var(--kcn-border)] bg-[var(--kcn-accent-soft)] flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Pin className="w-3.5 h-3.5 shrink-0 text-[var(--kcn-accent)]" aria-hidden="true" />
+                    <span className="font-semibold text-[var(--kcn-accent)] shrink-0">
+                      {m.pinnedMessageLabel}:
+                    </span>
+                    <span className="truncate text-[var(--kcn-text)]">
+                      {pinnedMessage.senderName} — {pinnedMessage.body || '📎'}
+                    </span>
+                  </div>
+                  {canPinActiveRoom && (
+                    <button
+                      type="button"
+                      title={m.unpinBtn}
+                      aria-label={m.unpinBtn}
+                      onClick={() => void handlePinMessage(null)}
+                      className="p-1 rounded text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Message Timeline */}
               <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[var(--kcn-bg)]/40">
-                {messages.map((msg) => {
+                {visibleMessages.length === 0 && messageSearch.trim() ? (
+                  <div className="py-10 text-center text-xs text-[var(--kcn-text-muted)]">
+                    {m.searchNoMatch}
+                  </div>
+                ) : null}
+                {visibleMessages.map((msg) => {
                   if (msg.messageType === 'system') {
                     return (
                       <div key={msg.id} className="text-center">
@@ -794,6 +1022,24 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                             </div>
                           ) : (
                             <div className="space-y-2">
+                              {msg.replyToMessageId && (() => {
+                                const parent = messageById.get(msg.replyToMessageId);
+                                if (!parent) return null;
+                                return (
+                                  <div
+                                    className={`rounded-md border-l-2 px-2 py-1 text-[11px] ${
+                                      isMine
+                                        ? 'border-black/40 bg-black/15'
+                                        : 'border-[var(--kcn-accent)] bg-[var(--kcn-surface-alt)]'
+                                    }`}
+                                  >
+                                    <div className="font-semibold opacity-85">{parent.senderName}</div>
+                                    <div className="truncate opacity-75">
+                                      {parent.deletedAt ? m.deletedMessage : parent.body || '📎'}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                               {msg.body && (
                                 <div className="whitespace-pre-wrap">
                                   {msg.body}
@@ -907,6 +1153,28 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                                 {em}
                               </button>
                             ))}
+                            <button
+                              type="button"
+                              title={m.replyBtn}
+                              aria-label={m.replyBtn}
+                              onClick={() => setReplyToMessage(msg)}
+                              className="p-1 rounded text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer"
+                            >
+                              <Reply className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                            {canPinActiveRoom && (
+                              <button
+                                type="button"
+                                title={activeRoom.pinnedMessageId === msg.id ? m.unpinBtn : m.pinBtn}
+                                aria-label={activeRoom.pinnedMessageId === msg.id ? m.unpinBtn : m.pinBtn}
+                                onClick={() =>
+                                  void handlePinMessage(activeRoom.pinnedMessageId === msg.id ? null : msg.id)
+                                }
+                                className="p-1 rounded text-[var(--kcn-text-muted)] hover:text-[var(--kcn-accent)] cursor-pointer"
+                              >
+                                <Pin className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            )}
                             {isMine && (
                               <button
                                 type="button"
@@ -960,6 +1228,27 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                       }}
                       onClose={() => setSlashPickerOpen(false)}
                     />
+                  </div>
+                )}
+
+                {replyToMessage && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--kcn-border-strong)] bg-[var(--kcn-surface-alt)] px-2.5 py-1.5 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[var(--kcn-accent)]">
+                        {m.replyingTo}: {replyToMessage.senderName}
+                      </span>
+                      <p className="truncate text-[var(--kcn-text-muted)]">
+                        {replyToMessage.body || '📎'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={m.cancelBtn}
+                      onClick={() => setReplyToMessage(null)}
+                      className="p-1 text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
                   </div>
                 )}
 

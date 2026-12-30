@@ -109,6 +109,7 @@ import {
 import { apiClient, hasAuthToken, setAuthToken } from './lib/apiClient';
 import { localDb } from './lib/localDb';
 import { canMutateDocument, canWriteGroup } from './utils/groupPermissions';
+import { showLocalBrowserNotification } from './utils/pushClient';
 import type {
   Announcement,
   AnnouncementInput,
@@ -232,12 +233,26 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     let active = true;
+    let prevUnread: number | null = null;
     const refreshUnread = () => {
       if (document.visibilityState !== 'visible') return;
       apiClient
         .getMessengerBootstrap()
         .then((res) => {
-          if (active) setMessengerUnreadCount(res.totalUnread);
+          if (!active) return;
+          if (prevUnread !== null && res.totalUnread > prevUnread && activeTab !== 'messenger') {
+            const msgDict = TRANSLATIONS[locale].messenger;
+            showLocalBrowserNotification(
+              msgDict.newMessageNotifyTitle,
+              msgDict.newMessageNotifyBody,
+              () => {
+                saveStoredActiveTab('messenger');
+                setActiveTab('messenger');
+              }
+            );
+          }
+          prevUnread = res.totalUnread;
+          setMessengerUnreadCount(res.totalUnread);
         })
         .catch(() => {});
     };
@@ -247,7 +262,24 @@ export default function App() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [user]);
+  }, [user, activeTab, locale]);
+
+  // Handle Service Worker notification click -> open Messenger tab directly
+  useEffect(() => {
+    if (window.location.hash === '#/messenger') {
+      saveStoredActiveTab('messenger');
+      setActiveTab('messenger');
+    }
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'OPEN_MESSENGER') {
+        saveStoredActiveTab('messenger');
+        setActiveTab('messenger');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
   const [editingDoc, setEditingDoc] = useState<OfficialDocument | null>(null);
   const [composerTemplate, setComposerTemplate] = useState<DocumentTemplate | null>(null);
   const [composerInitialDesign, setComposerInitialDesign] = useState<DocumentDesign | null>(null);

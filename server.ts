@@ -3201,6 +3201,22 @@ async function startServer(): Promise<void> {
     res.sendFile(resolvedPath);
   });
 
+
+  // Web Push Subscriptions (Local Dev Parity)
+  app.get('/api/push/vapid-public-key', requireAuth(store), (_req, res) => {
+    const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || null;
+    const enabled = Boolean(publicKey && process.env.VAPID_PRIVATE_KEY?.trim());
+    res.json({ publicKey, enabled });
+  });
+
+  app.post('/api/push/subscriptions', requireAuth(store), (_req, res) => {
+    res.status(201).json({ ok: true });
+  });
+
+  app.delete('/api/push/subscriptions', requireAuth(store), (_req, res) => {
+    res.json({ ok: true });
+  });
+
   app.post('/api/design/assets', requireAuth(store), (req: AuthedRequest, res) => {
     if (!canWriteDocuments(req.authUser!)) {
       res.status(403).json({ error: 'Document author or higher role is required.' });
@@ -3733,6 +3749,22 @@ async function startServer(): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.sendFile(resolvedPath);
+  });
+
+
+  // Web Push Subscriptions (Local Dev Parity)
+  app.get('/api/push/vapid-public-key', requireAuth(store), (_req, res) => {
+    const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || null;
+    const enabled = Boolean(publicKey && process.env.VAPID_PRIVATE_KEY?.trim());
+    res.json({ publicKey, enabled });
+  });
+
+  app.post('/api/push/subscriptions', requireAuth(store), (_req, res) => {
+    res.status(201).json({ ok: true });
+  });
+
+  app.delete('/api/push/subscriptions', requireAuth(store), (_req, res) => {
+    res.json({ ok: true });
   });
 
   app.post('/api/design/defaults', requireAuth(store), (req: AuthedRequest, res) => {
@@ -4543,6 +4575,36 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, lastReadAt: now });
   });
 
+  app.post('/api/messenger/rooms/:id/pin', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    const me = room?.members.find((m) => m.memberId === req.authUser!.id);
+    if (!room || !me) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    if (room.roomType === 'meeting' && me.role !== 'owner' && !canManageRoomsLocal(req.authUser!)) {
+      res.status(403).json({ error: 'Only room owner or messenger manager can pin messages.' });
+      return;
+    }
+    const messageId = typeof req.body?.messageId === 'string' && req.body.messageId.trim() ? req.body.messageId.trim() : null;
+    room.pinnedMessageId = messageId;
+    room.updatedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ pinnedMessageId: messageId });
+  });
+
+  app.post('/api/messenger/rooms/:id/mute', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    const me = room?.members.find((m) => m.memberId === req.authUser!.id);
+    if (!room || !me) {
+      res.status(404).json({ error: 'Chat room membership not found.' });
+      return;
+    }
+    me.muted = Boolean(req.body?.muted);
+    saveStore(store);
+    res.json({ muted: me.muted });
+  });
+
   app.post('/api/messenger/messages/:id/reactions', requireAuth(store), (req: AuthedRequest, res) => {
     const msg = store.chatMessages.find((m) => m.id === req.params.id);
     if (!msg) {
@@ -4653,6 +4715,21 @@ async function startServer(): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.sendFile(resolvedPath);
+  });
+
+  // Web Push Subscriptions (Local Dev Parity)
+  app.get('/api/push/vapid-public-key', requireAuth(store), (_req, res) => {
+    const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || null;
+    const enabled = Boolean(publicKey && process.env.VAPID_PRIVATE_KEY?.trim());
+    res.json({ publicKey, enabled });
+  });
+
+  app.post('/api/push/subscriptions', requireAuth(store), (_req, res) => {
+    res.status(201).json({ ok: true });
+  });
+
+  app.delete('/api/push/subscriptions', requireAuth(store), (_req, res) => {
+    res.json({ ok: true });
   });
 
   // R2-compatible Attachment Upload / Download (strict path.resolve confinement)

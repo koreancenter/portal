@@ -356,6 +356,24 @@ export const apiClient = {
       }
     );
   },
+  pinChatMessage(roomId: string, messageId: string | null) {
+    return apiFetch<{ pinnedMessageId: string | null }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/pin`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ messageId }),
+      }
+    );
+  },
+  setChatRoomMuted(roomId: string, muted: boolean) {
+    return apiFetch<{ muted: boolean }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/mute`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ muted }),
+      }
+    );
+  },
   toggleChatMessageReaction(messageId: string, emoji: string) {
     return apiFetch<{ reactions: ChatMessageReaction[] }>(
       `/api/messenger/messages/${encodeURIComponent(messageId)}/reactions`,
@@ -388,6 +406,21 @@ export const apiClient = {
       throw new Error(`Failed to load chat image (${res.status})`);
     }
     return res.blob();
+  },
+  getVapidPublicKey() {
+    return apiFetch<{ publicKey: string | null; enabled: boolean }>('/api/push/vapid-public-key');
+  },
+  savePushSubscription(payload: { endpoint: string; p256dh: string; auth: string; userAgent?: string }) {
+    return apiFetch<{ ok: boolean }>('/api/push/subscriptions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deletePushSubscription(endpoint: string) {
+    return apiFetch<{ ok: boolean }>('/api/push/subscriptions', {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+    });
   },
   markAnnouncementRead(id: string) {
     return apiFetch<{ announcement: Announcement }>(`/api/announcements/${encodeURIComponent(id)}/read`, {

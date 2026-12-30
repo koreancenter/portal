@@ -1,4 +1,6 @@
 import type {
+  ChatMessage,
+  ChatRoom,
   DesignLibrary,
   DocumentTemplate,
   FinanceAccount,
@@ -15,7 +17,7 @@ import type {
 import type { ComposerAutosaveDraft } from '../utils/autosave';
 
 const DB_NAME = 'kcn_portal_local_v2';
-const DB_VERSION = 8;
+const DB_VERSION = 9;
 let activeUserId: string | null = null;
 
 interface CachedScheduleEvent {
@@ -79,6 +81,12 @@ function openDb(preferences = false): Promise<IDBDatabase | null> {
       }
       if (!db.objectStoreNames.contains('invoices')) {
         db.createObjectStore('invoices', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('chatRooms')) {
+        db.createObjectStore('chatRooms', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('chatMessages')) {
+        db.createObjectStore('chatMessages', { keyPath: 'id' });
       }
       if (!preferences) {
         if (!db.objectStoreNames.contains('schedule_events')) {
@@ -326,6 +334,19 @@ export const localDb = {
   },
   async saveInvoices(invoices: Invoice[]): Promise<void> {
     await replaceStore('invoices', invoices);
+  },
+  async getChatRooms(): Promise<ChatRoom[]> {
+    return getAllFromStore<ChatRoom>('chatRooms');
+  },
+  async saveChatRooms(rooms: ChatRoom[]): Promise<void> {
+    await replaceStore('chatRooms', rooms);
+  },
+  async getChatMessages(roomId: string): Promise<ChatMessage[]> {
+    const all = await getAllFromStore<{ id: string; messages: ChatMessage[] }>('chatMessages');
+    return all.find((row) => row.id === roomId)?.messages ?? [];
+  },
+  async saveChatMessages(roomId: string, messages: ChatMessage[]): Promise<void> {
+    await putOne('chatMessages', { id: roomId, messages });
   },
   async getScheduleEvents(rangeKey: string): Promise<ScheduleEvent[] | null> {
     const db = await openDb();
