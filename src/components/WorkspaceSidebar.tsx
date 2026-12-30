@@ -4,12 +4,13 @@ import type { TranslationDict } from '../i18n/translations';
 import type { AuthUser, Locale, ThemeId } from '../types';
 import { ThemePalettePicker } from './ThemePalettePicker';
 
-export type WorkspaceTab = 'overview' | 'schedule' | 'announcements' | 'groups' | 'members' | 'documents' | 'design' | 'composer' | 'finance' | 'invoices' | 'settings';
+export type WorkspaceTab = 'overview' | 'messenger' | 'schedule' | 'announcements' | 'groups' | 'members' | 'documents' | 'design' | 'composer' | 'finance' | 'invoices' | 'settings';
 
 export interface WorkspaceNavItem {
   id: WorkspaceTab;
   label: string;
   icon: React.ReactNode;
+  badgeCount?: number;
 }
 
 const LOCALES: Locale[] = ['ko', 'en', 'id'];
@@ -65,7 +66,12 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
               }`}
             >
               <span aria-hidden="true">{item.icon}</span>
-              <span>{item.label}</span>
+              <span className="flex-1 text-left truncate">{item.label}</span>
+              {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-[var(--kcn-accent)] px-1.5 font-mono text-[11px] font-bold text-[var(--kcn-accent-fg)]">
+                  {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                </span>
+              )}
             </button>
           );
         })}

@@ -295,6 +295,85 @@ export interface InvoiceInput {
   design: DocumentDesign;
 }
 
+export type ChatRoomType = 'dm' | 'meeting';
+export type ChatRoomMemberRole = 'owner' | 'member';
+export type ChatMessageType = 'text' | 'image' | 'entity_link' | 'system';
+
+export interface ChatEntityRef {
+  kind: 'document' | 'schedule' | 'invoice';
+  id: string;
+  title: string;
+  subtitle?: string;
+}
+
+export type ChatMessageAttachment =
+  | {
+      kind: 'image';
+      key: string;
+      fileName: string;
+      contentType: string;
+      sizeBytes: number;
+    }
+  | {
+      kind: 'entity_link';
+      ref: ChatEntityRef;
+    };
+
+export interface ChatMessageReaction {
+  emoji: string;
+  memberIds: string[];
+}
+
+export interface ChatRoomMember {
+  roomId: string;
+  memberId: string;
+  fullName: string;
+  branchCode: string;
+  role: ChatRoomMemberRole;
+  lastReadMessageId?: string | null;
+  lastReadAt?: string | null;
+  muted: boolean;
+  joinedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  messageType: ChatMessageType;
+  body: string;
+  attachments: ChatMessageAttachment[];
+  replyToMessageId?: string | null;
+  reactions: ChatMessageReaction[];
+  editedAt?: string | null;
+  deletedAt?: string | null;
+  createdAt: string;
+}
+
+export interface ChatRoom {
+  id: string;
+  roomType: ChatRoomType;
+  name: string;
+  description: string;
+  groupCode: string | null;
+  dmKey?: string | null;
+  createdBy: string;
+  pinnedMessageId?: string | null;
+  lastMessageAt?: string | null;
+  lastMessagePreview?: string;
+  unreadCount: number;
+  members: ChatRoomMember[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MessengerManager {
+  memberId: string;
+  assignedBy: string;
+  assignedAt: string;
+}
+
 export type SecurityLevel = 'public' | 'internal' | 'confidential' | 'restricted';
 export type DocumentDirection = 'outbound' | 'inbound';
 export type DocumentStatus =
@@ -585,6 +664,9 @@ export interface PrivacyAuditEntry {
     | 'invoice_updated'
     | 'invoice_status_updated'
     | 'invoice_deleted'
+    | 'messenger_manager_updated'
+    | 'chat_room_created'
+    | 'chat_room_members_updated'
     | 'design_updated';
   targetId: string;
   detail: string;

@@ -6,6 +6,7 @@ import {
   FolderCog,
   LayoutDashboard,
   Menu,
+  MessageSquare,
   Palette,
   PenTool,
   Receipt,
@@ -93,6 +94,9 @@ const FinanceView = lazyWithRetry(() =>
 const InvoicesView = lazyWithRetry(() =>
   import('./components/InvoicesView').then((m) => ({ default: m.InvoicesView }))
 );
+const MessengerView = lazyWithRetry(() =>
+  import('./components/MessengerView').then((m) => ({ default: m.MessengerView }))
+);
 const ShareDocViewer = lazyWithRetry(() =>
   import('./components/ShareDocViewer').then((m) => ({ default: m.ShareDocViewer }))
 );
@@ -143,6 +147,7 @@ function extractResetTokenFromHash(): string | null {
 const ACTIVE_TAB_STORAGE_KEY = 'kcn-portal-active-tab';
 const VALID_WORKSPACE_TABS: readonly WorkspaceTab[] = [
   'overview',
+  'messenger',
   'schedule',
   'announcements',
   'groups',
@@ -220,6 +225,28 @@ export default function App() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [pendingDmMemberId, setPendingDmMemberId] = useState<string | null>(null);
+  const [messengerUnreadCount, setMessengerUnreadCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const refreshUnread = () => {
+      if (document.visibilityState !== 'visible') return;
+      apiClient
+        .getMessengerBootstrap()
+        .then((res) => {
+          if (active) setMessengerUnreadCount(res.totalUnread);
+        })
+        .catch(() => {});
+    };
+    refreshUnread();
+    const timer = window.setInterval(refreshUnread, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user]);
   const [editingDoc, setEditingDoc] = useState<OfficialDocument | null>(null);
   const [composerTemplate, setComposerTemplate] = useState<DocumentTemplate | null>(null);
   const [composerInitialDesign, setComposerInitialDesign] = useState<DocumentDesign | null>(null);
@@ -303,6 +330,8 @@ export default function App() {
     setSelectedDesignGroupCode(null);
     setNotifications([]);
     setAnnouncements([]);
+    setMessengerUnreadCount(0);
+    setPendingDmMemberId(null);
     setShowChangePasswordModal(false);
     saveStoredActiveTab(null);
     setActiveTab('overview');
@@ -838,6 +867,12 @@ export default function App() {
 
   const navItems: WorkspaceNavItem[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+    {
+      id: 'messenger',
+      label: t.nav.messenger,
+      icon: <MessageSquare className="w-[18px] h-[18px]" />,
+      badgeCount: messengerUnreadCount,
+    },
     { id: 'schedule', label: t.nav.schedule, icon: <CalendarDays className="w-[18px] h-[18px]" /> },
     { id: 'announcements', label: t.announcements.title, icon: <Bell className="w-[18px] h-[18px]" /> },
     ...(canManageGroups
@@ -964,6 +999,19 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'messenger' && (
+              <MessengerView
+                t={t}
+                currentUser={user}
+                members={members}
+                groups={groups}
+                groupMemberships={groupMemberships}
+                pendingDmMemberId={pendingDmMemberId}
+                onConsumePendingDm={() => setPendingDmMemberId(null)}
+                onUnreadCountChange={setMessengerUnreadCount}
+              />
+            )}
+
             {activeTab === 'announcements' && (
               <AnnouncementsPanel
                 t={t}
@@ -1017,6 +1065,11 @@ export default function App() {
                 onResetPassword={handleResetPassword}
                 onAnonymizeMember={handleAnonymizeMember}
                 onExportMemberJson={handleExportMemberJson}
+                onStartDirectMessage={(memberId) => {
+                  setPendingDmMemberId(memberId);
+                  saveStoredActiveTab('messenger');
+                  setActiveTab('messenger');
+                }}
               />
             )}
 

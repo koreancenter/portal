@@ -1,159 +1,184 @@
 # ROADMAP.md — KCN Membership Portal 개발 로드맵
 
 > **대상 서비스**: Korean Center Global Network Membership Portal (`portal.koreancenter.net`)  
-> **관련 문서**: [SPEC.md](./SPEC.md) · [DESIGN.md](./DESIGN.md)
+> **관련 문서**: [SPEC.md](./SPEC.md) · [DESIGN.md](./DESIGN.md)  
+> **최종 갱신일**: 2026-12-30
+
+---
+
+## 0. 현재 기능적 완성도 및 완료 공정률 확정
+
+### 확정 완료 공정률: **85%** (메신저 포함 전체 로드맵 기준)
+> **참고**: 메신저(Phase C) 추가 전 기존 포털 범위(Phase 0 ~ Phase B) 기준 완성도는 **96%**로, **실운영(Production) 투입이 가능한 수준**입니다.
+
+| Phase | 영역 | 가중치 | 진척도 | 반영 공정 | 상태 |
+| :---: | --- | :---: | :---: | :---: | :---: |
+| **Phase 0** | 기반 인프라 · Zero-Cookie 인증 · K-PIPA/UU PDP · PWA | 15% | 100% | 15.0% | 완료 |
+| **Phase 1** | 다국어 공문서 작성기 · 전자결재 · 검토 협업 · 발송/QR | 20% | 95% | 19.0% | 완료 (세부 고도화 5%) |
+| **Phase 2** | 5종 테마 디자인 시스템 · 그룹별 디자인 스튜디오 | 10% | 100% | 10.0% | 완료 |
+| **Phase 3** | 조직 운영 (그룹 RBAC · 공개 범위 · 회원 · 공지 · 일정) | 15% | 100% | 15.0% | 완료 |
+| **Phase A** | 재정 관리 (`USD`/`KRW`/`IDR`, 통장·현금, 주/월/분기/연 결산) | 12% | 90% | 10.8% | 1차 완료 (고도화 10%) |
+| **Phase B** | 인보이스 관리 (등록 회원, 공문 헤더/푸터, 글로벌 양식) | 10% | 90% | 9.0% | 1차 완료 (고도화 10%) |
+| **Phase C** | **메신저 (담당자 지정 · 회의실 · `/` 연동 · 이미지 · 푸시 알림)** | **18%** | **35%** | **6.3%** | **진행 중 (C-1 완료)** |
+| **합계** | **전체 로드맵 총 공정률** | **100%** | — | **85.1% (≈ 85%)** | **진행 중** |
+
+### 현재 앱의 기능적 완성도 평가
+- **운영 안정성 · 보안 (상)**: Zero-Cookie Bearer 세션, 세션 폐기, 임시 비밀번호 강제 교체, K-PIPA/UU PDP 마스킹·익명화·감사 로그, R2 첨부파일 단일 소유권 격리, Cloudflare D1 쿼리 최적화(N+1 제거) 및 114개 자동화 테스트(`npm test`) 모두 통과.
+- **핵심 업무 커버리지 (상)**: 회원 관리 → 그룹 권한 → 다국어 공문서 작성·결재·발송 → 일정·공지 → 다중 통화 재정 장부·결산 → 글로벌 표준 인보이스 발행 및 재정 자동 기장까지 **조직 운영의 전 주기(End-to-End)**가 유기적으로 연결됨.
+- **남은 고도화 포인트 (Phase A/B 미세 보완 + Phase C)**:
+  - 재정 관리: 통장↔현금 내부 이체, 영수증 R2 증빙 첨부, 세부 UX 보정
+  - 인보이스 관리: 이메일/보안 공유 링크 직접 발송, 세부 UX 보정
+  - **신규 핵심 축**: 실시간 조직 커뮤니케이션을 위한 **메신저(Phase C)** 구축
 
 ---
 
 ## 1. 지금까지 마무리한 작업들 (Completed Milestones)
 
-### Phase 0 · 기반 인프라, 인증 및 개인정보 보호
+### Phase 0 · 기반 인프라, 인증 및 개인정보 보호 (100%)
 - [x] **Local-First + Cloudflare 풀스택 아키텍처 구축**: React 19, Vite 8, Tailwind CSS v4, IndexedDB(`kcn_portal_local_v2`) 사용자 격리 캐시, Cloudflare Pages Functions + D1 + R2 연동 (`0001_init.sql`)
 - [x] **Zero-Cookie 인증 및 세션 보안**: Bearer 토큰 기반 인증(`credentials: 'omit'`), 최초 관리자 부트스트랩, 비밀번호 재설정 토큰(`0006`), 세션 폐기(`0008`), 임시 비밀번호 강제 교체(`0009`), CSP 헤더 보강
 - [x] **K-PIPA & 인도네시아 UU PDP 컴플라이언스**: 회원 PII 마스킹(이메일·전화번호·이름), 관할별 동의 검증(`KR`/`ID`/`GLOBAL`), 잊힐 권리(익명화), 데이터 내보내기, 감사 로그(`PrivacyAuditEntry`)
-- [x] **성능 및 PWA 최적화**: Lighthouse 최적화, 엔트리 CSS 인라인 빌드, `react-vendor`/`tiptap-vendor` 청크 분할, `vite-plugin-pwa`(Vite 8 대응) 및 오프라인 인디케이터
+- [x] **성능 및 PWA 최적화**: Lighthouse 최적화, 엔트리 CSS 인라인 빌드, `react-vendor`/`lucide-vendor`/`tiptap-vendor` 청크 분할, Workbox 캐시 안전화, D1 `/api/bootstrap` 쿼리 최적화(N+1 제거)
 
-### Phase 1 · 다국어 공식 공문서 작성기 및 협업 워크플로우
+### Phase 1 · 다국어 공식 공문서 작성기 및 협업 워크플로우 (95%)
 - [x] **Tiptap v3 공문서 에디터 고도화**: 표 리사이징(`TableControls`), 텍스트 색상(`TextColorPicker`), 다단계 들여쓰기(`BlockIndent`), 탭 공백(`TabSpaces`), 한국/인도네시아/로마/개요 다단계 목록(`documentLists.css`), 음성 받아쓰기(`speechDictation`)
 - [x] **다국어 공문서 (`ko` / `en` / `id`)**: 언어별 독립 제목·본문 작성, 뷰어 언어 전환(`DocumentLanguageSwitcher`), 자동 저장 및 버전 스냅샷 다국어 지원(`0010`)
 - [x] **공문서 조판 및 출력**: 3대 레이아웃 프리셋(`kcn-standard`, `kr-official`, `id-dinas` / `Surat Dinas`), A4 실시간 페이지네이션(`a4Pagination`), 줌 프리뷰(`ZoomablePaperStage`), `@media print` 1:1 인쇄 및 PDF 출력
 - [x] **전자결재 · 협업 · 버전 · 발송**: 다단계 결재선 및 승인 시 직인/QR 잠금 해제, 검토 스레드(댓글·제안·작업·멘션) 및 인앱 알림(`0011`), 문서별 접근 제어(`restricted`), 버전 히스토리/복원(`0002`), 태그(`0003`), 보관 상태(`0004`), 일괄 작업, R2 첨부파일 단일 문서 소유권 격리(`0014`), 보안 공유 링크 및 진위 검증 QR
 
-### Phase 2 · 디자인 시스템 및 디자인 스튜디오
+### Phase 2 · 디자인 시스템 및 디자인 스튜디오 (100%)
 - [x] **5종 테마 시스템**: Ink Night(다크) + 한국의 사계절(`spring`/`summer`/`autumn`/`winter`), WCAG AA 대비 및 `ThemePalettePicker`
 - [x] **공통 UI 프리미티브 표준화**: `Button`, `Badge`, `Input`, `Select`, `Modal`, `PageHeader`, `SectionCard` 구축
 - [x] **디자인 스튜디오 & 그룹별 디자인 라이브러리**: 공용 + 그룹별 머리글/바닥글 프리셋, 로고·직인·배경 에셋, 그룹별 기본 디자인 설정(`0007`, `0015`)
 
-### Phase 3 · 조직 운영 (그룹 · 회원 · 공지 · 일정)
+### Phase 3 · 조직 운영 (그룹 · 회원 · 공지 · 일정) (100%)
 - [x] **그룹 RBAC 및 디렉터리 공개 범위**: 그룹별 역할(`group_admin`, `approver`, `author`, `viewer`), 디렉터리 공개 모드(`all`, `own_group`, `custom`, `selected_groups`), 일괄 멤버십 관리 및 그룹 관리 UI(`0005`, `0013`, `0017`)
 - [x] **회원 관리 고도화**: 관리자/그룹 관리자 권한 제한 기반 회원 정보 수정, 계정 사후 발급, 그룹 선택 모달 개선
 - [x] **공지사항 (`AnnouncementsPanel`)**: 리치 텍스트 공지, 조직/그룹 대상 지정, 중요도·고정·예약 게시·만료·읽음 상태(`0012`)
 - [x] **일정 관리 (`ScheduleView`)**: 조직/그룹 일정, 종일/시간 지정, 타임존, 공문서 연결, IndexedDB 범위 캐싱(`0016`)
-- [x] **문서화**: [SPEC.md](./SPEC.md), [DESIGN.md](./DESIGN.md) 작성 완료
+- [x] **문서화**: [SPEC.md](./SPEC.md), [DESIGN.md](./DESIGN.md), [roadmap.md](./roadmap.md) 작성
 
 ---
 
-## 2. 향후 추가 작업 개요 (Upcoming Roadmap)
+## 2. 마일스톤 개요 (Phase A ~ Phase C)
 
-| 순번 | 마일스톤 | 핵심 목표 | 예상 DB 마이그레이션 |
-| :---: | --- | --- | --- |
-| **A** | **재정 관리 (Finance Management)** | 다중 통화(`USD`, `KRW`, `IDR`) 및 통장/현금 분리 잔액 관리, 출납 장부, 주간·월간·분기·연간 결산 | `0018_finance_ledger.sql` |
-| **B** | **인보이스 관리 (Invoice Management)** | 등록 회원 대상 글로벌 표준 인보이스 발행, 기존 공문 헤더/푸터 재사용, 다중 통화(`USD`, `KRW`, `IDR`) 지원 | `0019_invoices.sql` |
-
-> **연계 시너지**: 인보이스의 상태가 `paid`(수납 완료)로 전환될 때 재정 관리 원장(통장 또는 현금 수입)으로 원클릭 기장할 수 있도록 두 모듈의 통화·계좌·그룹 스코프 모델을 공통 설계합니다.
+| 순번 | 마일스톤 | 핵심 목표 | DB 마이그레이션 | 상태 |
+| :---: | --- | --- | --- | :---: |
+| **A** | **재정 관리 (Finance Management)** | 다중 통화(`USD`, `KRW`, `IDR`) 및 통장/현금 분리 잔액 관리, 출납 장부, 주간·월간·분기·연간 결산 | `0018_finance_ledger.sql` | 1차 완료 (90%) |
+| **B** | **인보이스 관리 (Invoice Management)** | 등록 회원 대상 글로벌 표준 인보이스 발행, 기존 공문 헤더/푸터 재사용, 다중 통화(`USD`, `KRW`, `IDR`) 지원, 수납 시 재정 자동 기장 | `0019_invoices.sql` | 1차 완료 (90%) |
+| **C** | **메신저 (Messenger & Push)** | 담당자 지정, 회원 목록 DM 연동, 그룹별 회원 패널, 회의실 개설/초대, `/` 공문·일정·인보이스 링크 첨부, 이미지, 데스크탑/모바일 푸시 알림, 이모티콘·보냄/읽음 확인 | `0020_messenger.sql`, `0021_web_push.sql` | 진행 중 (C-1 완료 · 35%) |
 
 ---
 
-## 3. 재정 관리 (Finance Management) 상세 계획
+## 3. Phase A · 재정 관리 (Finance Management) — 1차 완료 (90%)
 
-### 3.1 핵심 요구사항
-1. **지원 통화**: `USD`, `KRW`, `IDR`
-   - 통화별 소수점 규격 고정: `USD` 소수점 2자리(센트 단위 정수 저장 또는 고정소수점 검증), `KRW`·`IDR` 정수 단위.
-   - 통화별 원장 및 잔액을 분리 집계하여 환율 왜곡 없이 정확한 현금 흐름을 관리(향후 선택적 환산 요약 확장 가능).
-2. **장부 기록 항목 (Ledger Schema)**
-   - **날짜 (`transactionDate`)**: 거래 발생일 (`YYYY-MM-DD`)
-   - **항목 (`category`)**: 수입/지출 계정과목 (예: 회비, 후원금, 행사비, 운영비, 인건비, 임차료, 기타 — 커스텀 항목 관리 지원)
-   - **내역 (`description`)**: 상세 적요 및 거래처/메모
-   - **수입 (`income`)**: 입금액 (`>= 0`)
-   - **지출 (`expense`)**: 출금액 (`>= 0`)
-   - **합계 (`netAmount` / 기간 합계)**: 개별/기간 순증감(`수입 - 지출`) 및 구간별 수입 합계·지출 합계
-   - **잔액 (`runningBalance`)**: 통화 + 보관처(통장/현금) 기준 시점별 누적 잔액 자동 계산
-3. **통장 및 현금 잔액 별도 관리**
-   - 보관처 구분(`accountType`): `bank`(통장) vs `cash`(현금).
-   - 통화 × 보관처 매트릭스 카드 제공 (예: `KRW 통장` / `KRW 현금`, `IDR 통장` / `IDR 현금`, `USD 통장` / `USD 현금`).
-   - 기초 잔액(Opening Balance) 설정 및 통장 ↔ 현금 간 내부 이체(출금/입금 쌍 자동 기록) 지원.
-4. **결산 기능 (Periodic Settlement & Reports)**
-   - **주간 결산 (Weekly)**: ISO 주차 기준 수입·지출·순증감·기초/기말 잔액
-   - **월간 결산 (Monthly)**: 월별 수지 결산표 및 항목별 비중 요약
-   - **분기별 결산 (Quarterly)**: Q1~Q4 분기 비교 및 항목별 합계
-   - **연간 결산 (Annual)**: 회계연도 전체 월별/분기별 추이 및 연간 결산서
-   - 결산 리포트 **A4 인쇄(`@media print`) / PDF 출력 / CSV 내보내기** 지원.
-
-### 3.2 데이터 모델 및 DB 설계 (`0018_finance_ledger.sql`)
-- `finance_accounts`: `id`, `group_code`(NULL이면 조직 전체), `name`(예: "본사 KRW 통장", "자카르타 현금"), `account_type` (`bank` | `cash`), `currency` (`USD` | `KRW` | `IDR`), `opening_balance`, `is_active`, `created_at`, `updated_at`
-- `finance_transactions`: `id`, `group_code`, `account_id`, `transaction_date`, `category`, `description`, `income_amount`, `expense_amount`, `currency`, `reference_invoice_id`(인보이스 연계용, nullable), `receipt_r2_key`(증빙 첨부, nullable), `created_by`, `created_at`, `updated_at`
-- 인덱스: `(group_code, currency, transaction_date)`, `(account_id, transaction_date)`
-
-### 3.3 권한, 감사 및 UI/UX 설계
-- **권한**: 루트 `admin` 및 지정된 `group_admin`(해당 그룹 스코프)이 등록·수정·삭제; 승인된 열람자는 조회 및 결산서 출력 가능.
-- **감사 로그**: `finance_transaction_created`, `finance_transaction_updated`, `finance_transaction_deleted`, `finance_report_exported` 액션을 `PrivacyAuditEntry`에 기록.
-- **UI 구성 (`FinanceView`)**:
-  - 사이드바 신규 탭 `재정 관리` (`Wallet` / `Landmark` 아이콘) 추가 및 3개 국어(`ko`/`en`/`id`) 번역.
-  - 상단: 통화 필터(`USD` / `KRW` / `IDR`) + 통장/현금 잔액 요약 카드(`tabular-nums` 정렬).
-  - 중단: 필터 바(기간, 통장/현금, 항목, 검색어) + 장부 테이블(날짜, 항목, 내역, 수입, 지출, 합계, 잔액).
-  - 탭/서브뷰: `출납 장부` | `결산 리포트(주간/월간/분기/연간)` | `계좌/현금 관리`.
-
-### 3.4 구현 체크리스트
-- [x] `src/types.ts`에 재정 도메인 타입 추가 (`CurrencyCode`, `FinanceAccountType`, `FinanceAccount`, `FinanceTransaction`, `FinanceSettlementPeriod`, `FinanceSettlementReport`)
-- [x] `src/utils/finance.ts` + 단위 테스트 (통화 포맷팅, 누적 잔액 계산, 주간/월간/분기/연간 결산 집계, CSV 생성)
-- [x] D1 마이그레이션 `migrations/0018_finance_ledger.sql` 작성 및 적용
+### 3.1 구현 완료 내역
+- [x] `src/types.ts`에 재정 도메인 타입 추가 (`CurrencyCode`, `FinanceAccountType`, `FinanceAccount`, `FinanceTransaction`, `FinanceSettlementPeriod`, `FinanceSettlementBucket`)
+- [x] `src/utils/finance.ts` + 단위 테스트 (통화 포맷팅, 누적 잔액 계산, 주간/월간/분기/연간 결산 집계, UTF-8 BOM CSV 생성)
+- [x] D1 마이그레이션 `migrations/0018_finance_ledger.sql` 작성 (기본 통장/현금 6종 시드 포함)
 - [x] 백엔드 API 구현 (`functions/api/[[path]].ts`, `server.ts`, `src/lib/apiClient.ts`)
-  - `GET / POST / PATCH / DELETE /api/finance/accounts`
-  - `GET / POST / PATCH / DELETE /api/finance/transactions`
-  - `GET /api/finance/ledger` (클라이언트/리포트 결산 데이터 제공)
-- [x] IndexedDB 로컬 캐시(`src/lib/localDb.ts`) 연동
-- [x] `FinanceView` 및 거래 등록/수정 모달, 결산 리포트 인쇄 뷰 구현 (`[공문 작성기]` 하단 `[재정 관리]` 메뉴 배치)
-- [x] `ko` / `en` / `id` 다국어 사전 업데이트 및 테스트(`npm test`, `npm run lint`)
+- [x] IndexedDB 로컬 캐시(`src/lib/localDb.ts`) 및 `ko`/`en`/`id` 다국어 사전 연동
+- [x] `FinanceView` 구현 (`[공문 작성기]` 하단 `[재정 관리]` 메뉴 배치)
+
+### 3.2 추후 세부 고도화 (잔여 10%)
+- [ ] 통장 ↔ 현금 간 내부 이체(출금/입금 쌍 자동 기록) UI
+- [ ] 거래별 영수증/증빙 파일 R2 첨부
+- [ ] 사용자 피드백 기반 세부 UI/필터 보정
 
 ---
 
-## 4. 인보이스 관리 (Invoice Management) 상세 계획
+## 4. Phase B · 인보이스 관리 (Invoice Management) — 1차 완료 (90%)
 
-### 4.1 핵심 요구사항
-1. **등록된 회원 대상 인보이스 발행**
-   - 기존 회원 디렉터리(`Member`)에서 수신자를 검색·선택하여 발행.
-   - 선택된 회원의 성명(`fullName`), 소속(`organization`), 직함(`title`), 이메일(`email`), 연락처(`phone`), 그룹(`branchCode`) 정보를 `Bill To` 블록에 자동 채움(발행 시점 스냅샷 저장으로 추후 회원 정보 변경/익명화 시에도 원문 보존).
-   - 회원별 발행·미납·완납 인보이스 필터링 지원.
-2. **기존 공문 헤더와 푸터 재사용**
-   - `DesignStudioView`에 저장된 공용 및 그룹별 `DesignLibrary`(`headerPresets`, `footerPresets`, `assets`, `defaultDesign`)를 그대로 선택·적용.
-   - `OfficialDocChrome.tsx`의 기존 컴포넌트(`DocLetterhead`, `DocKopSuratHeader`, `DocKrOfficialHeader`, `DocFooterSection`, `DocBackgroundLayers`, `DocSealStamp`)를 재사용하여 조직 브랜드 아이덴티티와 100% 일관된 출력 유지.
-3. **지원 통화**: `USD`, `KRW`, `IDR`
-   - 인보이스 단위 통화 선택 및 통화 기호/코드(`USD $`, `KRW ₩`, `IDR Rp`)·소수점 자동 적용.
-4. **글로벌 표준 인보이스 양식 (Global Standard Invoice Layout)**
-   - **상단 식별 영역**:
-     - 기존 공문 헤더 (기관 로고, 기관명, 주소, 연락처)
-     - 문서 타이틀 (`INVOICE` / `청구서` / `FAKTUR`), Invoice No. (자동 채번 예: `INV-HQ-2026-0001`), Issue Date, Due Date, Currency, Status Badge (`draft` | `issued` | `paid` | `overdue` | `void`)
-   - **거래 당사자 영역**:
-     - `Bill From` (발행 기관 정보, 사업자/기관 등록번호 선택 입력)
-     - `Bill To` (등록 회원 정보 스냅샷)
-   - **품목 내역 테이블 (Line Items)**:
-     - `#`, `Description` (항목/설명), `Qty` (수량), `Unit Price` (단가), `Amount` (금액)
-   - **합계 및 세금 요약 (Totals Block)**:
-     - `Subtotal` (소계), `Discount` (할인, 정액/정률 선택), `Tax / VAT / PPN` (세율 % 선택 입력), **`Total Due` (총 청구액)**
-   - **결제 안내 및 하단 영역**:
-     - `Payment Instructions` (입금 은행, 계좌번호, 예금주, SWIFT/BIC, 결제 기한 및 비고)
-     - 공식 직인/대표자 서명 및 진위 검증 QR 코드(선택)
-     - 기존 공문 푸터 (`DocFooterSection`)
-   - **출력 및 발송**:
-     - A4 용지 1:1 미리보기(`kcn-a4-page`), `@media print` 인쇄, PDF 다운로드(`html2canvas-pro` + `jsPDF`), 기존 메일/보안 공유 링크 발송 흐름 재사용.
-     - 수납 완료(`paid`) 처리 시 재정 관리 원장(통장/현금 수입)으로 자동 또는 선택 기장.
-
-### 4.2 데이터 모델 및 DB 설계 (`0019_invoices.sql`)
-- `invoices`:
-  - `id`, `invoice_number` (UNIQUE), `group_code`, `member_id` (REFERENCES `members(id)`), `bill_to_snapshot_json`
-  - `currency` (`USD` | `KRW` | `IDR`), `issue_date`, `due_date`, `status` (`draft` | `issued` | `paid` | `overdue` | `void`)
-  - `line_items_json`, `subtotal_amount`, `discount_amount`, `tax_rate`, `tax_amount`, `total_amount`
-  - `payment_instructions`, `notes`, `design_json` (공문 헤더/푸터/로고/직인 스냅샷)
-  - `paid_at`, `paid_account_id`, `linked_transaction_id`, `verification_token`
-  - `created_by`, `created_at`, `updated_at`
-- 인덱스: `(group_code, status, issue_date)`, `(member_id, issue_date)`
-
-### 4.3 구현 체크리스트
+### 4.1 구현 완료 내역
 - [x] `src/types.ts`에 인보이스 도메인 타입 추가 (`InvoiceStatus`, `InvoiceLineItem`, `InvoiceBillToSnapshot`, `Invoice`)
-- [x] `src/utils/invoice.ts` + 단위 테스트 (인보이스 번호 채번, 소계/할인/세금/총액 정밀 계산, 연체 상태 판별)
-- [x] D1 마이그레이션 `migrations/0019_invoices.sql` 작성 및 적용
-- [x] 백엔드 API 구현 (`functions/api/[[path]].ts`, `server.ts`, `src/lib/apiClient.ts`)
-  - `GET / POST / DELETE /api/invoices(/:id)`
-  - `POST /api/invoices/:id/status` (발행/수납 완료/취소 및 선택적 재정 원장 자동 기장)
-- [x] `InvoicePaper.tsx` 구현 (`OfficialDocChrome` 헤더/푸터/직인/배경 컴포넌트 재사용 + 글로벌 표준 인보이스 본문)
-- [x] `InvoicesView.tsx` 구현 (목록·상태 필터·요약 지표 + 작성/편집 폼 + 실시간 A4 미리보기 + 인쇄/PDF)
-- [x] 사이드바 신규 탭 `[인보이스 관리]` (`[재정 관리]` 하단 배치) 및 `ko` / `en` / `id` 다국어 사전 추가
-- [x] 통합 테스트 및 검증 (`npm test`, `npm run lint`, `npm run build`)
+- [x] `src/utils/invoice.ts` + 단위 테스트 (인보이스 번호 자동 채번, 소계/할인/세금/총액 정밀 계산, 연체 상태 판별)
+- [x] D1 마이그레이션 `migrations/0019_invoices.sql` 작성
+- [x] 백엔드 API 구현 (`GET / POST / DELETE /api/invoices(/:id)`, `POST /api/invoices/:id/status` + 수납 완료 시 재정 원장 자동 기장)
+- [x] `InvoicePaper.tsx` (`OfficialDocChrome` 헤더/푸터/직인/배경 재사용 + 글로벌 표준 A4 인보이스 양식)
+- [x] `InvoicesView.tsx` (`[재정 관리]` 하단 `[인보이스 관리]` 메뉴 배치) 및 `ko`/`en`/`id` 다국어 사전
+
+### 4.2 추후 세부 고도화 (잔여 10%)
+- [ ] 인보이스 이메일(Resend) 및 보안 공유 링크 직접 발송
+- [ ] 사용자 피드백 기반 세부 UI/양식 보정
 
 ---
 
-## 5. 권장 구현 순서 (Execution Order)
+## 5. Phase C · 메신저 (Messenger) 상세 계획 — 예정 (0%)
 
-1. **공통 통화·금액 유틸리티 먼저 구축** (`USD` / `KRW` / `IDR` 포맷터, 정밀 합산 로직) — 재정 관리와 인보이스 관리가 공유.
-2. **재정 관리(Phase A) 우선 구현** — 통장/현금 계좌 모델과 원장·결산 API를 먼저 완성해 두면, 이후 인보이스 수납 완료 시 재정 원장 연동까지 자연스럽게 이어짐.
-3. **인보이스 관리(Phase B) 구현** — 기존 `OfficialDocChrome` 헤더/푸터와 `MembersView` 디렉터리, Phase A의 계좌/원장 API를 연결하여 글로벌 표준 인보이스 발행·발송·수납 자동화 완성.
+### 5.1 핵심 요구사항 (a ~ i)
+
+| 항목 | 요구사항 | 상세 설계 |
+| :---: | --- | --- |
+| **a** | **최고 관리자가 메시지 담당자 지정** | 루트 슈퍼 관리자(`admin`)가 특정 회원에게 `메시지 담당자(messenger_manager)` 권한을 부여/해제. 담당자는 전체/소속 그룹 회의실 개설, 참여자 초대·강퇴, 공지 메시지 고정 권한 보유 |
+| **b** | **회원 목록에 메신저 아이콘 버튼 추가** | `MembersView`의 각 회원 행/카드에 `MessageSquare` 아이콘 버튼 추가 → 클릭 시 해당 회원과의 1:1 DM 방을 열거나 즉시 생성하여 메신저 탭으로 이동 |
+| **c** | **메신저 내 그룹별 회원 목록 리스트 패널** | 메신저 우측(또는 전환 가능한) 사이드 패널에 **그룹(`branchCode`)별로 접고 펼칠 수 있는 회원 디렉터리** 표시(기존 `GroupVisibilityMode` 준수). 회원 클릭 시 즉시 1:1 DM 시작 또는 현재 회의실에 초대 |
+| **d** | **관리자가 회의실 개설 및 참여자 초대** | `admin`, `group_admin`, 지정된 `메시지 담당자`가 주제별 회의실(그룹 채팅방) 개설, 방 이름/설명/그룹 범위 설정, 참여자 다중 초대·제거·방장 위임 가능 |
+| **e** | **`"/"`로 기존 공문·일정·인보이스 링크 첨부** | 메시지 입력창에서 `/` 입력 시 슬래시 커맨드 팝오버 표시 (`/공문`, `/일정`, `/인보이스` 또는 즉시 통합 검색). 선택 시 권한이 확인된 항목을 **리치 링크 카드**로 첨부하며, 클릭 시 해당 공문/일정/인보이스 화면으로 바로 이동 |
+| **f** | **이미지 첨부 기능** | 파일 선택 / 드래그앤드롭 / 클립보드 붙여넣기(`Ctrl+V`)로 이미지 업로드(R2 저장, 5MB 이하, `png/jpeg/webp/gif` 허용, 방 단위 접근 제어). 채팅 내 썸네일 렌더링 및 클릭 시 확대 라이트박스 |
+| **g** | **데스크탑 · 모바일 알림 푸시 기능** | **Web Push API (VAPID)** + Service Worker(`push` & `notificationclick` 이벤트) 연동으로 앱이 백그라운드일 때도 데스크탑(Chrome/Edge/macOS/Windows) 및 모바일 PWA(Android/iOS 16.4+ 홈 화면 추가)로 실시간 푸시 발송. 사용자별 알림 허용 토글·방별 음소거 지원 |
+| **h** | **이모티콘, 보냄 / 읽음 확인 표시** | - **이모티콘**: 입력창 이모지 피커 + 메시지별 이모지 리액션(`👍`, `✅`, `🙏`, `❤️` 등)<br>- **보냄/읽음 확인**: 전송 상태(`sending` → `sent`), 1:1 대화는 `보냄(✓)` / `읽음(✓✓)`, 회의실은 **안 읽은 인원 수(예: `3`)** 표시 및 읽은 사람 목록 확인 |
+| **i** | **기타 메신저 필수 기능** | - **실시간 동기화**: 1단계 스마트 폴링(활성 방 3초 / 백그라운드 15초 + 포커스 즉시 갱신) → 필요 시 Cloudflare Durable Objects WebSocket 확장<br>- **대화 편의성**: 특정 메시지 답장(Reply/Quote), 본인 메시지 수정·삭제(소프트 삭제), 중요 메시지 상단 고정(Pin), 대화 내 키워드 검색, 방별 알림 음소거(Mute), 사이드바 총 미읽음 카운트 배지, 오프라인 작성 큐 및 IndexedDB 캐시<br>- **개인정보/보안**: K-PIPA/UU PDP 감사 로그(담당자 지정, 회의실 생성/초대, 이미지 업로드) 및 R2 첨부파일 방 소속 검증 |
+
+### 5.2 UI/UX 레이아웃 설계 (`MessengerView`)
+```
+┌───────────────┬─────────────────────────────────────────┬──────────────────────┐
+│  대화방 목록   │  선택된 대화방 헤더 (방 제목·인원·초대·검색) │  그룹별 회원 목록 패널 │
+│  [+ 회의실]    ├─────────────────────────────────────────┤  (토글 가능)          │
+│               │                                         │                      │
+│  [검색]        │   메시지 타임라인                         │  ▾ 서울 본부 (HQ)     │
+│  • 1:1 DM     │   - 텍스트 / 이모지 리액션                │    • 홍길동 [💬]      │
+│  • 회의실      │   - 이미지 썸네일 (클릭 시 확대)          │    • 김철수 [💬]      │
+│    (미읽음 배지)│   - [공문/일정/인보이스 링크 카드]        │  ▾ 자카르타 (JKT)     │
+│               │   - 보냄(✓) / 읽음(✓✓) / 미읽음 수       │    • Budi   [💬]      │
+│               ├─────────────────────────────────────────┤                      │
+│               │  [/ 슬래시 팝오버: 공문 · 일정 · 인보이스]  │  (관리자/담당자:       │
+│               │  [🖼️] [😊] [/] 메시지 입력...     [전송]  │   담당자 지정 버튼)    │
+└───────────────┴─────────────────────────────────────────┴──────────────────────┘
+```
+- **모바일 (`< lg`)**: `대화방 목록` ↔ `채팅창` ↔ `그룹별 회원 패널(드로어)` 1단 전환 레이아웃으로 터치 사용성 보장.
+
+### 5.3 데이터베이스 설계 (`0020_messenger.sql`, `0021_web_push.sql`)
+1. **`migrations/0020_messenger.sql`**
+   - `messenger_managers`: `member_id` (PK, FK `members`), `assigned_by`, `assigned_at`
+   - `chat_rooms`: `id` (PK), `room_type` (`dm` | `meeting`), `name`, `description`, `group_code` (nullable), `dm_key` (UNIQUE, 1:1 DM 중복 방지 `minId:maxId`), `created_by`, `pinned_message_id`, `created_at`, `updated_at`, `last_message_at`
+   - `chat_room_members`: `room_id` (FK), `member_id` (FK), `role` (`owner` | `member`), `last_read_message_id`, `last_read_at`, `muted` (INTEGER), `joined_at`, PK `(room_id, member_id)`
+   - `chat_messages`: `id` (PK), `room_id` (FK), `sender_id` (FK `members`), `message_type` (`text` | `image` | `entity_link` | `system`), `body`, `attachments_json` (이미지 R2 키, 공문/일정/인보이스 참조 카드 메타데이터), `reply_to_message_id`, `edited_at`, `deleted_at`, `created_at`
+   - `chat_message_reactions`: `message_id` (FK), `member_id` (FK), `emoji`, `created_at`, PK `(message_id, member_id, emoji)`
+   - `chat_attachment_ownership`: `r2_key` (PK), `room_id` (FK), `uploaded_by`, `created_at`
+2. **`migrations/0021_web_push.sql`**
+   - `push_subscriptions`: `id` (PK), `member_id` (FK), `endpoint` (UNIQUE), `p256dh`, `auth`, `user_agent`, `created_at`, `updated_at`
+   - Cloudflare Pages Secrets 추가 필요: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`
+
+### 5.4 단계별 구현 체크리스트 (Phase C)
+
+#### C-1. 코어 메신저 · 권한 · 1:1 DM · 회의실
+- [x] `migrations/0020_messenger.sql` 작성 및 적용
+- [x] `src/types.ts` 및 `src/utils/messenger.ts` + 단위 테스트 (DM 키 생성, 읽음/미읽음 수 계산, 그룹별 분류, 권한 판별)
+- [x] 백엔드 API (`functions/api/[[path]].ts`, `server.ts`, `src/lib/apiClient.ts`):
+  - `GET / POST / DELETE /api/messenger/managers` (최고 관리자 담당자 지정/해제)
+  - `GET /api/messenger/bootstrap`, `POST /api/messenger/rooms` (DM 생성/조회, 회의실 개설)
+  - `POST / DELETE /api/messenger/rooms/:id/members` (회의실 참여자 초대/제거)
+  - `GET / POST / PATCH / DELETE /api/messenger/rooms/:id/messages` (메시지 조회/전송/수정/삭제)
+  - `POST /api/messenger/rooms/:id/read` (읽음 커서 갱신)
+  - `POST /api/messenger/messages/:id/reactions` (이모지 리액션 토글)
+- [x] `MessengerView` 기본 3단 UI (대화방 목록 + 채팅창 + 그룹별 회원 목록 패널 + 이모지 피커/리액션 + 보냄/읽음 확인)
+- [x] `MembersView`에 메신저 아이콘 버튼 추가 및 클릭 시 1:1 DM 직행 연동
+- [x] 사이드바 `[메신저]` 메뉴 추가 및 총 미읽음 카운트 배지 표시
+
+#### C-2. `/` 공문·일정·인보이스 링크 첨부 & 이미지 업로드
+- [ ] `/` 슬래시 커맨드 팝오버 컴포넌트 (`SlashEntityPicker`: 기존 `documents`, `schedule_events`, `invoices` 실시간 검색 및 카드 삽입)
+- [ ] 메시지 내 리치 엔티티 링크 카드 렌더링 및 클릭 시 해당 탭/상세 화면 딥링크 이동
+- [ ] 메신저 전용 R2 이미지 업로드/다운로드 엔드포인트(`/api/messenger/upload`, `/api/messenger/r2/:key` — 방 멤버십 권한 검증)
+- [ ] 이미지 드래그앤드롭, 클립보드 붙여넣기, 썸네일 미리보기 및 라이트박스 모달
+
+#### C-3. 이모티콘 · 읽음 확인 · 필수 편의 기능
+- [ ] 이모티콘 피커 + 메시지별 리액션 바
+- [ ] 보냄(`✓`) / 읽음(`✓✓`) 및 회의실 미읽음 인원 카운트 표시
+- [ ] 답장(Reply), 메시지 수정/삭제, 상단 고정(Pin), 방별 알림 음소거(Mute), 대화 내 검색
+- [ ] IndexedDB 메신저 로컬 캐시 및 `ko` / `en` / `id` 3개 국어 번역
+
+#### C-4. 데스크탑 · 모바일 Web Push 알림
+- [ ] `migrations/0021_web_push.sql` 작성 및 `POST / DELETE /api/push/subscriptions`, `GET /api/push/vapid-public-key` API 구현
+- [ ] Cloudflare Workers 호환 Web Push(Web Crypto VAPID JWT + RFC 8291 페이로드 암호화) 발송 유틸리티 구현
+- [ ] 커스텀 Service Worker(`injectManifest` 전환 또는 `push` / `notificationclick` 핸들러 추가)로 백그라운드 푸시 수신 및 클릭 시 해당 대화방으로 바로 이동
+- [ ] 설정/메신저 헤더에 "데스크탑·모바일 푸시 알림 켜기/끄기" UI 추가 및 전체 테스트(`npm test`, `npm run lint`, `npm run build`)

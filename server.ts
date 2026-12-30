@@ -19,6 +19,11 @@ import {
 } from './src/data/seedData';
 import type {
   AuthUser,
+  ChatMessage,
+  ChatMessageAttachment,
+  ChatMessageType,
+  ChatRoom,
+  ChatRoomMember,
   DesignAsset,
   DesignLibrary,
   DesignLogoPosition,
@@ -35,6 +40,7 @@ import type {
   Member,
   MemberGroup,
   MemberRole,
+  MessengerManager,
   OfficialDocument,
   PrivacyAuditEntry,
   UserNotification,
@@ -87,6 +93,7 @@ import {
   generateInvoiceNumber,
   isInvoiceStatus,
 } from './src/utils/invoice';
+import { buildDmKey } from './src/utils/messenger';
 
 dotenv.config();
 
@@ -138,6 +145,9 @@ interface ServerStore {
   financeAccounts: FinanceAccount[];
   financeTransactions: FinanceTransaction[];
   invoices: Invoice[];
+  messengerManagers: MessengerManager[];
+  chatRooms: ChatRoom[];
+  chatMessages: ChatMessage[];
 }
 
 function defaultFinanceAccounts(): FinanceAccount[] {
@@ -267,6 +277,18 @@ function loadStore(): ServerStore {
           migrated = true;
           parsed.invoices = [];
         }
+        if (!Array.isArray(parsed.messengerManagers)) {
+          migrated = true;
+          parsed.messengerManagers = [];
+        }
+        if (!Array.isArray(parsed.chatRooms)) {
+          migrated = true;
+          parsed.chatRooms = [];
+        }
+        if (!Array.isArray(parsed.chatMessages)) {
+          migrated = true;
+          parsed.chatMessages = [];
+        }
         const seedById = new Map(SEED_DOCUMENTS.map((d) => [d.id, d]));
         parsed.documents = parsed.documents.map((doc) => {
           let nextDoc = {
@@ -389,6 +411,9 @@ function loadStore(): ServerStore {
     financeAccounts: defaultFinanceAccounts(),
     financeTransactions: [],
     invoices: [],
+    messengerManagers: [],
+    chatRooms: [],
+    chatMessages: [],
   };
   saveStore(initial);
   return initial;
@@ -3127,6 +3152,335 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+
+  // Messenger CRUD (Local Dev Parity)
+  const canManageRoomsLocal = (user: AuthSession): boolean => {
+    if (user.role === 'admin') return true;
+    if (store.messengerManagers.some((m) => m.memberId === user.id)) return true;
+    return store.groupMemberships.some((m) => m.memberId === user.id && m.groupRole === 'group_admin');
+  };
+
+  const enrichRoomForUser = (room: ChatRoom, userId: string): ChatRoom => {
+    const msgs = store.chatMessages.filter((m) => m.roomId === room.id);
+    const last = msgs[msgs.length - 1];
+    const me = room.members.find((m) => m.memberId === userId);
+    const unreadCount = msgs.filter(
+      (m) => m.senderId !== userId && !m.deletedAt && (!me?.lastReadAt || m.createdAt > me.lastReadAt)
+    ).length;
+    return {
+      ...room,
+      lastMessagePreview: last && !last.deletedAt ? last.body.slice(0, 120) : '',
+      unreadCount,
+    };
+  };
+
+  app.get('/api/messenger/bootstrap', requireAuth(store), (req: AuthedRequest, res) => {
+    const userId = req.authUser!.id;
+    const rooms = store.chatRooms
+      .filter((r) => r.members.some((m) => m.memberId === userId))
+      .map((r) => enrichRoomForUser(r, userId))
+      .sort((a, b) => (b.lastMessageAt || b.updatedAt).localeCompare(a.lastMessageAt || a.updatedAt));
+    const totalUnread = rooms.reduce((sum, r) => sum + r.unreadCount, 0);
+    res.json({ managers: store.messengerManagers, rooms, totalUnread });
+  });
+
+  app.post('/api/messenger/managers', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
+    const memberId = typeof req.body?.memberId === 'string' ? req.body.memberId.trim() : '';
+    const member = store.members.find((m) => m.id === memberId && m.status === 'active');
+    if (!member) {
+      res.status(404).json({ error: 'Active member not found.' });
+      return;
+    }
+    store.messengerManagers = [
+      { memberId, assignedBy: req.authUser!.loginId, assignedAt: new Date().toISOString() },
+      ...store.messengerManagers.filter((m) => m.memberId !== memberId),
+    ];
+    saveStore(store);
+    res.json({ managers: store.messengerManagers });
+  });
+
+  app.delete('/api/messenger/managers/:memberId', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
+    store.messengerManagers = store.messengerManagers.filter((m) => m.memberId !== req.params.memberId);
+    saveStore(store);
+    res.json({ managers: store.messengerManagers });
+  });
+
+  app.post('/api/messenger/rooms', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const b = req.body ?? {};
+    const now = new Date().toISOString();
+
+    if (b.roomType === 'dm') {
+      const targetId = typeof b.targetMemberId === 'string' ? b.targetMemberId.trim() : '';
+      const target = store.members.find((m) => m.id === targetId && m.status === 'active');
+      if (!target || target.id === user.id) {
+        res.status(400).json({ error: 'Valid target member is required.' });
+        return;
+      }
+      const dmKey = buildDmKey(user.id, target.id);
+      const existing = store.chatRooms.find((r) => r.dmKey === dmKey);
+      if (existing) {
+        res.json({ room: enrichRoomForUser(existing, user.id) });
+        return;
+      }
+      const roomId = `room-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const room: ChatRoom = {
+        id: roomId,
+        roomType: 'dm',
+        name: '',
+        description: '',
+        groupCode: null,
+        dmKey,
+        createdBy: user.id,
+        lastMessageAt: null,
+        unreadCount: 0,
+        members: [
+          { roomId, memberId: user.id, fullName: user.fullName, branchCode: user.branchCode, role: 'member', lastReadAt: now, muted: false, joinedAt: now },
+          { roomId, memberId: target.id, fullName: target.fullName, branchCode: target.branchCode, role: 'member', lastReadAt: null, muted: false, joinedAt: now },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.chatRooms.unshift(room);
+      saveStore(store);
+      res.status(201).json({ room: enrichRoomForUser(room, user.id) });
+      return;
+    }
+
+    if (b.roomType === 'meeting') {
+      if (!canManageRoomsLocal(user)) {
+        res.status(403).json({ error: 'Administrator, group administrator, or messenger manager privileges required.' });
+        return;
+      }
+      const name = typeof b.name === 'string' ? b.name.trim().slice(0, 80) : '';
+      if (!name) {
+        res.status(400).json({ error: 'Meeting room name is required.' });
+        return;
+      }
+      const roomId = `room-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const sysMsgId = `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const invitedIds = Array.isArray(b.memberIds) ? b.memberIds.map(String) : [];
+      const invited = store.members.filter((m) => m.status === 'active' && m.id !== user.id && invitedIds.includes(m.id));
+      const room: ChatRoom = {
+        id: roomId,
+        roomType: 'meeting',
+        name,
+        description: typeof b.description === 'string' ? b.description.trim().slice(0, 240) : '',
+        groupCode: typeof b.groupCode === 'string' && b.groupCode.trim() ? b.groupCode.trim() : null,
+        dmKey: null,
+        createdBy: user.id,
+        lastMessageAt: now,
+        unreadCount: 0,
+        members: [
+          { roomId, memberId: user.id, fullName: user.fullName, branchCode: user.branchCode, role: 'owner', lastReadMessageId: sysMsgId, lastReadAt: now, muted: false, joinedAt: now },
+          ...invited.map((m): ChatRoomMember => ({
+            roomId,
+            memberId: m.id,
+            fullName: m.fullName,
+            branchCode: m.branchCode,
+            role: 'member',
+            lastReadAt: null,
+            muted: false,
+            joinedAt: now,
+          })),
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.chatRooms.unshift(room);
+      store.chatMessages.push({
+        id: sysMsgId,
+        roomId,
+        senderId: user.id,
+        senderName: user.fullName,
+        messageType: 'system',
+        body: `${user.fullName} opened "${name}"`,
+        attachments: [],
+        reactions: [],
+        createdAt: now,
+      });
+      saveStore(store);
+      res.status(201).json({ room: enrichRoomForUser(room, user.id) });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported roomType.' });
+  });
+
+  app.post('/api/messenger/rooms/:id/members', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id && r.roomType === 'meeting');
+    if (!room) {
+      res.status(404).json({ error: 'Meeting room not found.' });
+      return;
+    }
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (!me || (me.role !== 'owner' && !canManageRoomsLocal(req.authUser!))) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.memberIds) ? req.body.memberIds.map(String) : [];
+    const now = new Date().toISOString();
+    for (const m of store.members) {
+      if (m.status === 'active' && ids.includes(m.id) && !room.members.some((rm) => rm.memberId === m.id)) {
+        room.members.push({
+          roomId: room.id,
+          memberId: m.id,
+          fullName: m.fullName,
+          branchCode: m.branchCode,
+          role: 'member',
+          lastReadAt: null,
+          muted: false,
+          joinedAt: now,
+        });
+      }
+    }
+    saveStore(store);
+    res.json({ members: room.members });
+  });
+
+  app.delete('/api/messenger/rooms/:id/members/:memberId', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id && r.roomType === 'meeting');
+    if (!room) {
+      res.status(404).json({ error: 'Meeting room not found.' });
+      return;
+    }
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (req.params.memberId !== req.authUser!.id && me?.role !== 'owner' && !canManageRoomsLocal(req.authUser!)) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    room.members = room.members.filter((m) => m.memberId !== req.params.memberId);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/messenger/rooms/:id/messages', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    if (!room || !room.members.some((m) => m.memberId === req.authUser!.id)) {
+      res.status(403).json({ error: 'You are not a member of this chat room.' });
+      return;
+    }
+    const messages = store.chatMessages.filter((m) => m.roomId === room.id);
+    res.json({ messages, members: room.members });
+  });
+
+  app.post('/api/messenger/rooms/:id/messages', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    if (!room || !room.members.some((m) => m.memberId === req.authUser!.id)) {
+      res.status(403).json({ error: 'You are not a member of this chat room.' });
+      return;
+    }
+    const textBody = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 4000) : '';
+    const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as ChatMessageAttachment[]) : [];
+    if (!textBody && attachments.length === 0) {
+      res.status(400).json({ error: 'Message body or attachment is required.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const message: ChatMessage = {
+      id: `msg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      roomId: room.id,
+      senderId: req.authUser!.id,
+      senderName: req.authUser!.fullName,
+      messageType: (req.body?.messageType === 'image' || req.body?.messageType === 'entity_link' ? req.body.messageType : 'text') as ChatMessageType,
+      body: textBody,
+      attachments,
+      replyToMessageId: typeof req.body?.replyToMessageId === 'string' ? req.body.replyToMessageId : null,
+      reactions: [],
+      editedAt: null,
+      deletedAt: null,
+      createdAt: now,
+    };
+    store.chatMessages.push(message);
+    room.lastMessageAt = now;
+    room.updatedAt = now;
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (me) {
+      me.lastReadMessageId = message.id;
+      me.lastReadAt = now;
+    }
+    saveStore(store);
+    res.status(201).json({ message });
+  });
+
+  app.post('/api/messenger/rooms/:id/read', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    const me = room?.members.find((m) => m.memberId === req.authUser!.id);
+    const now = new Date().toISOString();
+    if (me) {
+      if (typeof req.body?.messageId === 'string') me.lastReadMessageId = req.body.messageId;
+      me.lastReadAt = now;
+      saveStore(store);
+    }
+    res.json({ ok: true, lastReadAt: now });
+  });
+
+  app.post('/api/messenger/messages/:id/reactions', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 16) : '';
+    if (!emoji) {
+      res.status(400).json({ error: 'emoji is required.' });
+      return;
+    }
+    const existing = msg.reactions.find((r) => r.emoji === emoji);
+    if (existing) {
+      if (existing.memberIds.includes(req.authUser!.id)) {
+        existing.memberIds = existing.memberIds.filter((id) => id !== req.authUser!.id);
+        if (existing.memberIds.length === 0) {
+          msg.reactions = msg.reactions.filter((r) => r.emoji !== emoji);
+        }
+      } else {
+        existing.memberIds.push(req.authUser!.id);
+      }
+    } else {
+      msg.reactions.push({ emoji, memberIds: [req.authUser!.id] });
+    }
+    saveStore(store);
+    res.json({ reactions: msg.reactions });
+  });
+
+  app.patch('/api/messenger/messages/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== req.authUser!.id) {
+      res.status(403).json({ error: 'You can only edit your own messages.' });
+      return;
+    }
+    const nextBody = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 4000) : '';
+    if (!nextBody) {
+      res.status(400).json({ error: 'Message body is required.' });
+      return;
+    }
+    msg.body = nextBody;
+    msg.editedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ message: msg });
+  });
+
+  app.delete('/api/messenger/messages/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== req.authUser!.id && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    msg.body = '';
+    msg.attachments = [];
+    msg.deletedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
   app.post('/api/design/assets', requireAuth(store), (req: AuthedRequest, res) => {
     if (!canWriteDocuments(req.authUser!)) {
       res.status(403).json({ error: 'Document author or higher role is required.' });
@@ -3608,6 +3962,335 @@ async function startServer(): Promise<void> {
       detail: `Deleted invoice ${invoice.invoiceNumber}`,
       jurisdiction: 'GLOBAL',
     });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+
+  // Messenger CRUD (Local Dev Parity)
+  const canManageRoomsLocal = (user: AuthSession): boolean => {
+    if (user.role === 'admin') return true;
+    if (store.messengerManagers.some((m) => m.memberId === user.id)) return true;
+    return store.groupMemberships.some((m) => m.memberId === user.id && m.groupRole === 'group_admin');
+  };
+
+  const enrichRoomForUser = (room: ChatRoom, userId: string): ChatRoom => {
+    const msgs = store.chatMessages.filter((m) => m.roomId === room.id);
+    const last = msgs[msgs.length - 1];
+    const me = room.members.find((m) => m.memberId === userId);
+    const unreadCount = msgs.filter(
+      (m) => m.senderId !== userId && !m.deletedAt && (!me?.lastReadAt || m.createdAt > me.lastReadAt)
+    ).length;
+    return {
+      ...room,
+      lastMessagePreview: last && !last.deletedAt ? last.body.slice(0, 120) : '',
+      unreadCount,
+    };
+  };
+
+  app.get('/api/messenger/bootstrap', requireAuth(store), (req: AuthedRequest, res) => {
+    const userId = req.authUser!.id;
+    const rooms = store.chatRooms
+      .filter((r) => r.members.some((m) => m.memberId === userId))
+      .map((r) => enrichRoomForUser(r, userId))
+      .sort((a, b) => (b.lastMessageAt || b.updatedAt).localeCompare(a.lastMessageAt || a.updatedAt));
+    const totalUnread = rooms.reduce((sum, r) => sum + r.unreadCount, 0);
+    res.json({ managers: store.messengerManagers, rooms, totalUnread });
+  });
+
+  app.post('/api/messenger/managers', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
+    const memberId = typeof req.body?.memberId === 'string' ? req.body.memberId.trim() : '';
+    const member = store.members.find((m) => m.id === memberId && m.status === 'active');
+    if (!member) {
+      res.status(404).json({ error: 'Active member not found.' });
+      return;
+    }
+    store.messengerManagers = [
+      { memberId, assignedBy: req.authUser!.loginId, assignedAt: new Date().toISOString() },
+      ...store.messengerManagers.filter((m) => m.memberId !== memberId),
+    ];
+    saveStore(store);
+    res.json({ managers: store.messengerManagers });
+  });
+
+  app.delete('/api/messenger/managers/:memberId', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
+    store.messengerManagers = store.messengerManagers.filter((m) => m.memberId !== req.params.memberId);
+    saveStore(store);
+    res.json({ managers: store.messengerManagers });
+  });
+
+  app.post('/api/messenger/rooms', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const b = req.body ?? {};
+    const now = new Date().toISOString();
+
+    if (b.roomType === 'dm') {
+      const targetId = typeof b.targetMemberId === 'string' ? b.targetMemberId.trim() : '';
+      const target = store.members.find((m) => m.id === targetId && m.status === 'active');
+      if (!target || target.id === user.id) {
+        res.status(400).json({ error: 'Valid target member is required.' });
+        return;
+      }
+      const dmKey = buildDmKey(user.id, target.id);
+      const existing = store.chatRooms.find((r) => r.dmKey === dmKey);
+      if (existing) {
+        res.json({ room: enrichRoomForUser(existing, user.id) });
+        return;
+      }
+      const roomId = `room-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const room: ChatRoom = {
+        id: roomId,
+        roomType: 'dm',
+        name: '',
+        description: '',
+        groupCode: null,
+        dmKey,
+        createdBy: user.id,
+        lastMessageAt: null,
+        unreadCount: 0,
+        members: [
+          { roomId, memberId: user.id, fullName: user.fullName, branchCode: user.branchCode, role: 'member', lastReadAt: now, muted: false, joinedAt: now },
+          { roomId, memberId: target.id, fullName: target.fullName, branchCode: target.branchCode, role: 'member', lastReadAt: null, muted: false, joinedAt: now },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.chatRooms.unshift(room);
+      saveStore(store);
+      res.status(201).json({ room: enrichRoomForUser(room, user.id) });
+      return;
+    }
+
+    if (b.roomType === 'meeting') {
+      if (!canManageRoomsLocal(user)) {
+        res.status(403).json({ error: 'Administrator, group administrator, or messenger manager privileges required.' });
+        return;
+      }
+      const name = typeof b.name === 'string' ? b.name.trim().slice(0, 80) : '';
+      if (!name) {
+        res.status(400).json({ error: 'Meeting room name is required.' });
+        return;
+      }
+      const roomId = `room-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const sysMsgId = `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const invitedIds = Array.isArray(b.memberIds) ? b.memberIds.map(String) : [];
+      const invited = store.members.filter((m) => m.status === 'active' && m.id !== user.id && invitedIds.includes(m.id));
+      const room: ChatRoom = {
+        id: roomId,
+        roomType: 'meeting',
+        name,
+        description: typeof b.description === 'string' ? b.description.trim().slice(0, 240) : '',
+        groupCode: typeof b.groupCode === 'string' && b.groupCode.trim() ? b.groupCode.trim() : null,
+        dmKey: null,
+        createdBy: user.id,
+        lastMessageAt: now,
+        unreadCount: 0,
+        members: [
+          { roomId, memberId: user.id, fullName: user.fullName, branchCode: user.branchCode, role: 'owner', lastReadMessageId: sysMsgId, lastReadAt: now, muted: false, joinedAt: now },
+          ...invited.map((m): ChatRoomMember => ({
+            roomId,
+            memberId: m.id,
+            fullName: m.fullName,
+            branchCode: m.branchCode,
+            role: 'member',
+            lastReadAt: null,
+            muted: false,
+            joinedAt: now,
+          })),
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.chatRooms.unshift(room);
+      store.chatMessages.push({
+        id: sysMsgId,
+        roomId,
+        senderId: user.id,
+        senderName: user.fullName,
+        messageType: 'system',
+        body: `${user.fullName} opened "${name}"`,
+        attachments: [],
+        reactions: [],
+        createdAt: now,
+      });
+      saveStore(store);
+      res.status(201).json({ room: enrichRoomForUser(room, user.id) });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported roomType.' });
+  });
+
+  app.post('/api/messenger/rooms/:id/members', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id && r.roomType === 'meeting');
+    if (!room) {
+      res.status(404).json({ error: 'Meeting room not found.' });
+      return;
+    }
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (!me || (me.role !== 'owner' && !canManageRoomsLocal(req.authUser!))) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.memberIds) ? req.body.memberIds.map(String) : [];
+    const now = new Date().toISOString();
+    for (const m of store.members) {
+      if (m.status === 'active' && ids.includes(m.id) && !room.members.some((rm) => rm.memberId === m.id)) {
+        room.members.push({
+          roomId: room.id,
+          memberId: m.id,
+          fullName: m.fullName,
+          branchCode: m.branchCode,
+          role: 'member',
+          lastReadAt: null,
+          muted: false,
+          joinedAt: now,
+        });
+      }
+    }
+    saveStore(store);
+    res.json({ members: room.members });
+  });
+
+  app.delete('/api/messenger/rooms/:id/members/:memberId', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id && r.roomType === 'meeting');
+    if (!room) {
+      res.status(404).json({ error: 'Meeting room not found.' });
+      return;
+    }
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (req.params.memberId !== req.authUser!.id && me?.role !== 'owner' && !canManageRoomsLocal(req.authUser!)) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    room.members = room.members.filter((m) => m.memberId !== req.params.memberId);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/messenger/rooms/:id/messages', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    if (!room || !room.members.some((m) => m.memberId === req.authUser!.id)) {
+      res.status(403).json({ error: 'You are not a member of this chat room.' });
+      return;
+    }
+    const messages = store.chatMessages.filter((m) => m.roomId === room.id);
+    res.json({ messages, members: room.members });
+  });
+
+  app.post('/api/messenger/rooms/:id/messages', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    if (!room || !room.members.some((m) => m.memberId === req.authUser!.id)) {
+      res.status(403).json({ error: 'You are not a member of this chat room.' });
+      return;
+    }
+    const textBody = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 4000) : '';
+    const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as ChatMessageAttachment[]) : [];
+    if (!textBody && attachments.length === 0) {
+      res.status(400).json({ error: 'Message body or attachment is required.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const message: ChatMessage = {
+      id: `msg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      roomId: room.id,
+      senderId: req.authUser!.id,
+      senderName: req.authUser!.fullName,
+      messageType: (req.body?.messageType === 'image' || req.body?.messageType === 'entity_link' ? req.body.messageType : 'text') as ChatMessageType,
+      body: textBody,
+      attachments,
+      replyToMessageId: typeof req.body?.replyToMessageId === 'string' ? req.body.replyToMessageId : null,
+      reactions: [],
+      editedAt: null,
+      deletedAt: null,
+      createdAt: now,
+    };
+    store.chatMessages.push(message);
+    room.lastMessageAt = now;
+    room.updatedAt = now;
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (me) {
+      me.lastReadMessageId = message.id;
+      me.lastReadAt = now;
+    }
+    saveStore(store);
+    res.status(201).json({ message });
+  });
+
+  app.post('/api/messenger/rooms/:id/read', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    const me = room?.members.find((m) => m.memberId === req.authUser!.id);
+    const now = new Date().toISOString();
+    if (me) {
+      if (typeof req.body?.messageId === 'string') me.lastReadMessageId = req.body.messageId;
+      me.lastReadAt = now;
+      saveStore(store);
+    }
+    res.json({ ok: true, lastReadAt: now });
+  });
+
+  app.post('/api/messenger/messages/:id/reactions', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 16) : '';
+    if (!emoji) {
+      res.status(400).json({ error: 'emoji is required.' });
+      return;
+    }
+    const existing = msg.reactions.find((r) => r.emoji === emoji);
+    if (existing) {
+      if (existing.memberIds.includes(req.authUser!.id)) {
+        existing.memberIds = existing.memberIds.filter((id) => id !== req.authUser!.id);
+        if (existing.memberIds.length === 0) {
+          msg.reactions = msg.reactions.filter((r) => r.emoji !== emoji);
+        }
+      } else {
+        existing.memberIds.push(req.authUser!.id);
+      }
+    } else {
+      msg.reactions.push({ emoji, memberIds: [req.authUser!.id] });
+    }
+    saveStore(store);
+    res.json({ reactions: msg.reactions });
+  });
+
+  app.patch('/api/messenger/messages/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== req.authUser!.id) {
+      res.status(403).json({ error: 'You can only edit your own messages.' });
+      return;
+    }
+    const nextBody = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 4000) : '';
+    if (!nextBody) {
+      res.status(400).json({ error: 'Message body is required.' });
+      return;
+    }
+    msg.body = nextBody;
+    msg.editedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ message: msg });
+  });
+
+  app.delete('/api/messenger/messages/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== req.authUser!.id && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    msg.body = '';
+    msg.attachments = [];
+    msg.deletedAt = new Date().toISOString();
     saveStore(store);
     res.json({ ok: true });
   });
@@ -4154,6 +4837,334 @@ async function startServer(): Promise<void> {
       detail: `Deleted invoice ${invoice.invoiceNumber}`,
       jurisdiction: 'GLOBAL',
     });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // Messenger CRUD (Local Dev Parity)
+  const canManageRoomsLocal = (user: AuthSession): boolean => {
+    if (user.role === 'admin') return true;
+    if (store.messengerManagers.some((m) => m.memberId === user.id)) return true;
+    return store.groupMemberships.some((m) => m.memberId === user.id && m.groupRole === 'group_admin');
+  };
+
+  const enrichRoomForUser = (room: ChatRoom, userId: string): ChatRoom => {
+    const msgs = store.chatMessages.filter((m) => m.roomId === room.id);
+    const last = msgs[msgs.length - 1];
+    const me = room.members.find((m) => m.memberId === userId);
+    const unreadCount = msgs.filter(
+      (m) => m.senderId !== userId && !m.deletedAt && (!me?.lastReadAt || m.createdAt > me.lastReadAt)
+    ).length;
+    return {
+      ...room,
+      lastMessagePreview: last && !last.deletedAt ? last.body.slice(0, 120) : '',
+      unreadCount,
+    };
+  };
+
+  app.get('/api/messenger/bootstrap', requireAuth(store), (req: AuthedRequest, res) => {
+    const userId = req.authUser!.id;
+    const rooms = store.chatRooms
+      .filter((r) => r.members.some((m) => m.memberId === userId))
+      .map((r) => enrichRoomForUser(r, userId))
+      .sort((a, b) => (b.lastMessageAt || b.updatedAt).localeCompare(a.lastMessageAt || a.updatedAt));
+    const totalUnread = rooms.reduce((sum, r) => sum + r.unreadCount, 0);
+    res.json({ managers: store.messengerManagers, rooms, totalUnread });
+  });
+
+  app.post('/api/messenger/managers', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
+    const memberId = typeof req.body?.memberId === 'string' ? req.body.memberId.trim() : '';
+    const member = store.members.find((m) => m.id === memberId && m.status === 'active');
+    if (!member) {
+      res.status(404).json({ error: 'Active member not found.' });
+      return;
+    }
+    store.messengerManagers = [
+      { memberId, assignedBy: req.authUser!.loginId, assignedAt: new Date().toISOString() },
+      ...store.messengerManagers.filter((m) => m.memberId !== memberId),
+    ];
+    saveStore(store);
+    res.json({ managers: store.messengerManagers });
+  });
+
+  app.delete('/api/messenger/managers/:memberId', requireAuth(store), requireAdmin, (req: AuthedRequest, res) => {
+    store.messengerManagers = store.messengerManagers.filter((m) => m.memberId !== req.params.memberId);
+    saveStore(store);
+    res.json({ managers: store.messengerManagers });
+  });
+
+  app.post('/api/messenger/rooms', requireAuth(store), (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const b = req.body ?? {};
+    const now = new Date().toISOString();
+
+    if (b.roomType === 'dm') {
+      const targetId = typeof b.targetMemberId === 'string' ? b.targetMemberId.trim() : '';
+      const target = store.members.find((m) => m.id === targetId && m.status === 'active');
+      if (!target || target.id === user.id) {
+        res.status(400).json({ error: 'Valid target member is required.' });
+        return;
+      }
+      const dmKey = buildDmKey(user.id, target.id);
+      const existing = store.chatRooms.find((r) => r.dmKey === dmKey);
+      if (existing) {
+        res.json({ room: enrichRoomForUser(existing, user.id) });
+        return;
+      }
+      const roomId = `room-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const room: ChatRoom = {
+        id: roomId,
+        roomType: 'dm',
+        name: '',
+        description: '',
+        groupCode: null,
+        dmKey,
+        createdBy: user.id,
+        lastMessageAt: null,
+        unreadCount: 0,
+        members: [
+          { roomId, memberId: user.id, fullName: user.fullName, branchCode: user.branchCode, role: 'member', lastReadAt: now, muted: false, joinedAt: now },
+          { roomId, memberId: target.id, fullName: target.fullName, branchCode: target.branchCode, role: 'member', lastReadAt: null, muted: false, joinedAt: now },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.chatRooms.unshift(room);
+      saveStore(store);
+      res.status(201).json({ room: enrichRoomForUser(room, user.id) });
+      return;
+    }
+
+    if (b.roomType === 'meeting') {
+      if (!canManageRoomsLocal(user)) {
+        res.status(403).json({ error: 'Administrator, group administrator, or messenger manager privileges required.' });
+        return;
+      }
+      const name = typeof b.name === 'string' ? b.name.trim().slice(0, 80) : '';
+      if (!name) {
+        res.status(400).json({ error: 'Meeting room name is required.' });
+        return;
+      }
+      const roomId = `room-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const sysMsgId = `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const invitedIds = Array.isArray(b.memberIds) ? b.memberIds.map(String) : [];
+      const invited = store.members.filter((m) => m.status === 'active' && m.id !== user.id && invitedIds.includes(m.id));
+      const room: ChatRoom = {
+        id: roomId,
+        roomType: 'meeting',
+        name,
+        description: typeof b.description === 'string' ? b.description.trim().slice(0, 240) : '',
+        groupCode: typeof b.groupCode === 'string' && b.groupCode.trim() ? b.groupCode.trim() : null,
+        dmKey: null,
+        createdBy: user.id,
+        lastMessageAt: now,
+        unreadCount: 0,
+        members: [
+          { roomId, memberId: user.id, fullName: user.fullName, branchCode: user.branchCode, role: 'owner', lastReadMessageId: sysMsgId, lastReadAt: now, muted: false, joinedAt: now },
+          ...invited.map((m): ChatRoomMember => ({
+            roomId,
+            memberId: m.id,
+            fullName: m.fullName,
+            branchCode: m.branchCode,
+            role: 'member',
+            lastReadAt: null,
+            muted: false,
+            joinedAt: now,
+          })),
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.chatRooms.unshift(room);
+      store.chatMessages.push({
+        id: sysMsgId,
+        roomId,
+        senderId: user.id,
+        senderName: user.fullName,
+        messageType: 'system',
+        body: `${user.fullName} opened "${name}"`,
+        attachments: [],
+        reactions: [],
+        createdAt: now,
+      });
+      saveStore(store);
+      res.status(201).json({ room: enrichRoomForUser(room, user.id) });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported roomType.' });
+  });
+
+  app.post('/api/messenger/rooms/:id/members', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id && r.roomType === 'meeting');
+    if (!room) {
+      res.status(404).json({ error: 'Meeting room not found.' });
+      return;
+    }
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (!me || (me.role !== 'owner' && !canManageRoomsLocal(req.authUser!))) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.memberIds) ? req.body.memberIds.map(String) : [];
+    const now = new Date().toISOString();
+    for (const m of store.members) {
+      if (m.status === 'active' && ids.includes(m.id) && !room.members.some((rm) => rm.memberId === m.id)) {
+        room.members.push({
+          roomId: room.id,
+          memberId: m.id,
+          fullName: m.fullName,
+          branchCode: m.branchCode,
+          role: 'member',
+          lastReadAt: null,
+          muted: false,
+          joinedAt: now,
+        });
+      }
+    }
+    saveStore(store);
+    res.json({ members: room.members });
+  });
+
+  app.delete('/api/messenger/rooms/:id/members/:memberId', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id && r.roomType === 'meeting');
+    if (!room) {
+      res.status(404).json({ error: 'Meeting room not found.' });
+      return;
+    }
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (req.params.memberId !== req.authUser!.id && me?.role !== 'owner' && !canManageRoomsLocal(req.authUser!)) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    room.members = room.members.filter((m) => m.memberId !== req.params.memberId);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/messenger/rooms/:id/messages', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    if (!room || !room.members.some((m) => m.memberId === req.authUser!.id)) {
+      res.status(403).json({ error: 'You are not a member of this chat room.' });
+      return;
+    }
+    const messages = store.chatMessages.filter((m) => m.roomId === room.id);
+    res.json({ messages, members: room.members });
+  });
+
+  app.post('/api/messenger/rooms/:id/messages', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    if (!room || !room.members.some((m) => m.memberId === req.authUser!.id)) {
+      res.status(403).json({ error: 'You are not a member of this chat room.' });
+      return;
+    }
+    const textBody = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 4000) : '';
+    const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as ChatMessageAttachment[]) : [];
+    if (!textBody && attachments.length === 0) {
+      res.status(400).json({ error: 'Message body or attachment is required.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const message: ChatMessage = {
+      id: `msg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      roomId: room.id,
+      senderId: req.authUser!.id,
+      senderName: req.authUser!.fullName,
+      messageType: (req.body?.messageType === 'image' || req.body?.messageType === 'entity_link' ? req.body.messageType : 'text') as ChatMessageType,
+      body: textBody,
+      attachments,
+      replyToMessageId: typeof req.body?.replyToMessageId === 'string' ? req.body.replyToMessageId : null,
+      reactions: [],
+      editedAt: null,
+      deletedAt: null,
+      createdAt: now,
+    };
+    store.chatMessages.push(message);
+    room.lastMessageAt = now;
+    room.updatedAt = now;
+    const me = room.members.find((m) => m.memberId === req.authUser!.id);
+    if (me) {
+      me.lastReadMessageId = message.id;
+      me.lastReadAt = now;
+    }
+    saveStore(store);
+    res.status(201).json({ message });
+  });
+
+  app.post('/api/messenger/rooms/:id/read', requireAuth(store), (req: AuthedRequest, res) => {
+    const room = store.chatRooms.find((r) => r.id === req.params.id);
+    const me = room?.members.find((m) => m.memberId === req.authUser!.id);
+    const now = new Date().toISOString();
+    if (me) {
+      if (typeof req.body?.messageId === 'string') me.lastReadMessageId = req.body.messageId;
+      me.lastReadAt = now;
+      saveStore(store);
+    }
+    res.json({ ok: true, lastReadAt: now });
+  });
+
+  app.post('/api/messenger/messages/:id/reactions', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 16) : '';
+    if (!emoji) {
+      res.status(400).json({ error: 'emoji is required.' });
+      return;
+    }
+    const existing = msg.reactions.find((r) => r.emoji === emoji);
+    if (existing) {
+      if (existing.memberIds.includes(req.authUser!.id)) {
+        existing.memberIds = existing.memberIds.filter((id) => id !== req.authUser!.id);
+        if (existing.memberIds.length === 0) {
+          msg.reactions = msg.reactions.filter((r) => r.emoji !== emoji);
+        }
+      } else {
+        existing.memberIds.push(req.authUser!.id);
+      }
+    } else {
+      msg.reactions.push({ emoji, memberIds: [req.authUser!.id] });
+    }
+    saveStore(store);
+    res.json({ reactions: msg.reactions });
+  });
+
+  app.patch('/api/messenger/messages/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== req.authUser!.id) {
+      res.status(403).json({ error: 'You can only edit your own messages.' });
+      return;
+    }
+    const nextBody = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 4000) : '';
+    if (!nextBody) {
+      res.status(400).json({ error: 'Message body is required.' });
+      return;
+    }
+    msg.body = nextBody;
+    msg.editedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ message: msg });
+  });
+
+  app.delete('/api/messenger/messages/:id', requireAuth(store), (req: AuthedRequest, res) => {
+    const msg = store.chatMessages.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== req.authUser!.id && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    msg.body = '';
+    msg.attachments = [];
+    msg.deletedAt = new Date().toISOString();
     saveStore(store);
     res.json({ ok: true });
   });

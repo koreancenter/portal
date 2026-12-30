@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  MessageSquare,
   Search,
   ShieldAlert,
   Download,
@@ -63,6 +64,7 @@ interface MembersViewProps {
   onResetPassword: (memberId: string) => Promise<{ loginId: string; temporaryPassword: string } | null>;
   onAnonymizeMember: (memberId: string) => Promise<void>;
   onExportMemberJson: (member: Member) => void;
+  onStartDirectMessage?: (memberId: string) => void;
 }
 
 export const MembersView: React.FC<MembersViewProps> = ({
@@ -79,6 +81,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   onResetPassword,
   onAnonymizeMember,
   onExportMemberJson,
+  onStartDirectMessage,
 }) => {
   const [query, setQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState('all');
@@ -535,6 +538,17 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 border-t border-[var(--kcn-border)] pt-3">
+                  {onStartDirectMessage && !isAnon && m.id !== currentUser.id && (
+                    <button
+                      type="button"
+                      aria-label={`${t.messenger.startDmTooltip} ${m.fullName}`}
+                      title={t.messenger.startDmTooltip}
+                      onClick={() => onStartDirectMessage(m.id)}
+                      className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--kcn-border-strong)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                    >
+                      <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  )}
                   {canEditMember(m) && (
                     <Button type="button" variant="secondary" size="sm" onClick={() => setEditingMember(m)}>
                       <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -712,6 +726,17 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     </td>
                     <td className="py-4 px-5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {onStartDirectMessage && !isAnon && m.id !== currentUser.id && (
+                          <button
+                            type="button"
+                            aria-label={`${t.messenger.startDmTooltip} ${m.fullName}`}
+                            title={t.messenger.startDmTooltip}
+                            onClick={() => onStartDirectMessage(m.id)}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--kcn-border)] bg-[var(--kcn-bg)] text-[var(--kcn-accent)] hover:border-[var(--kcn-accent)] transition-colors cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
                         {canEditMember(m) && (
                           <Button
                             type="button"

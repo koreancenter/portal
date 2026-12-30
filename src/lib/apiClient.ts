@@ -3,6 +3,12 @@ import type {
   AnnouncementInput,
   AttachmentRef,
   AuthUser,
+  ChatMessage,
+  ChatMessageAttachment,
+  ChatMessageReaction,
+  ChatMessageType,
+  ChatRoom,
+  ChatRoomMember,
   DesignAsset,
   DesignAssetCategory,
   DesignLibrary,
@@ -27,6 +33,7 @@ import type {
   GroupMembership,
   GroupRole,
   MemberRole,
+  MessengerManager,
   Locale,
   OfficialDocument,
   PrivacyAuditEntry,
@@ -252,6 +259,111 @@ export const apiClient = {
     return apiFetch<{ ok: boolean }>(`/api/invoices/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  },
+  getMessengerBootstrap() {
+    return apiFetch<{
+      managers: MessengerManager[];
+      rooms: ChatRoom[];
+      totalUnread: number;
+    }>('/api/messenger/bootstrap');
+  },
+  addMessengerManager(memberId: string) {
+    return apiFetch<{ managers: MessengerManager[] }>('/api/messenger/managers', {
+      method: 'POST',
+      body: JSON.stringify({ memberId }),
+    });
+  },
+  removeMessengerManager(memberId: string) {
+    return apiFetch<{ managers: MessengerManager[] }>(
+      `/api/messenger/managers/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' }
+    );
+  },
+  createChatRoom(
+    payload:
+      | { roomType: 'dm'; targetMemberId: string }
+      | {
+          roomType: 'meeting';
+          name: string;
+          description?: string;
+          groupCode?: string | null;
+          memberIds: string[];
+        }
+  ) {
+    return apiFetch<{ room: ChatRoom }>('/api/messenger/rooms', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  inviteChatRoomMembers(roomId: string, memberIds: string[]) {
+    return apiFetch<{ members: ChatRoomMember[] }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ memberIds }),
+      }
+    );
+  },
+  removeChatRoomMember(roomId: string, memberId: string) {
+    return apiFetch<{ ok: boolean }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' }
+    );
+  },
+  listChatMessages(roomId: string) {
+    return apiFetch<{ messages: ChatMessage[]; members: ChatRoomMember[] }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/messages`
+    );
+  },
+  sendChatMessage(
+    roomId: string,
+    payload: {
+      body: string;
+      messageType?: ChatMessageType;
+      attachments?: ChatMessageAttachment[];
+      replyToMessageId?: string | null;
+    }
+  ) {
+    return apiFetch<{ message: ChatMessage }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  editChatMessage(messageId: string, body: string) {
+    return apiFetch<{ message: ChatMessage }>(
+      `/api/messenger/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ body }),
+      }
+    );
+  },
+  deleteChatMessage(messageId: string) {
+    return apiFetch<{ ok: boolean }>(
+      `/api/messenger/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' }
+    );
+  },
+  markChatRoomRead(roomId: string, messageId?: string) {
+    return apiFetch<{ ok: boolean; lastReadAt: string }>(
+      `/api/messenger/rooms/${encodeURIComponent(roomId)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ messageId }),
+      }
+    );
+  },
+  toggleChatMessageReaction(messageId: string, emoji: string) {
+    return apiFetch<{ reactions: ChatMessageReaction[] }>(
+      `/api/messenger/messages/${encodeURIComponent(messageId)}/reactions`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ emoji }),
+      }
+    );
   },
   markAnnouncementRead(id: string) {
     return apiFetch<{ announcement: Announcement }>(`/api/announcements/${encodeURIComponent(id)}/read`, {
