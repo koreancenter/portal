@@ -166,10 +166,10 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Mobile navigation"
-          className="fixed inset-0 z-50 lg:hidden flex"
+          className="fixed inset-0 z-50 lg:hidden flex justify-end"
         >
           <div className="fixed inset-0 bg-black/65" onClick={onCloseMobile} />
-          <div className="relative z-10 w-72 max-w-[85vw] bg-[var(--kcn-surface)] border-r border-[var(--kcn-border)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+          <div className="relative z-10 w-72 max-w-[85vw] bg-[var(--kcn-surface)] border-l border-[var(--kcn-border)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl">
             <div className="px-5 py-4 border-b border-[var(--kcn-border)] flex items-center justify-between">
               <span className="text-base font-bold">{t.brandShort}</span>
               <button
