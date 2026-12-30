@@ -20,6 +20,7 @@ export const SAFE_RASTER_DATA_URL_RE =
   /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
 export const MAX_DESIGN_ASSET_DATA_URL_LENGTH = 2_200_000;
+export const NO_SECTION_PRESET_ID = '__none__';
 
 export function isSafeDesignImageUrl(url: string | undefined | null): boolean {
   if (typeof url !== 'string') return false;
@@ -167,6 +168,17 @@ function sanitizePresetBindings(
       typeof b.headerLogoHeightPx === 'number' && Number.isFinite(b.headerLogoHeightPx)
         ? Math.min(140, Math.max(20, Math.round(b.headerLogoHeightPx)))
         : 48,
+    headerBgAssetId:
+      typeof b.headerBgAssetId === 'string' && b.headerBgAssetId.trim()
+        ? b.headerBgAssetId.trim().slice(0, 80)
+        : undefined,
+    headerBgImageUrl: isSafeDesignImageUrl(b.headerBgImageUrl) ? b.headerBgImageUrl : undefined,
+    headerBgOpacity:
+      typeof b.headerBgOpacity === 'number' && Number.isFinite(b.headerBgOpacity)
+        ? Math.min(1, Math.max(0.05, b.headerBgOpacity))
+        : 1,
+    headerBgFit: normalizeBackgroundFit(b.headerBgFit),
+    headerBgFullBleed: b.headerBgFullBleed !== false,
     headerShowDivider: b.headerShowDivider !== false,
     footerPresetId:
       typeof b.footerPresetId === 'string' && b.footerPresetId.trim()
@@ -182,6 +194,17 @@ function sanitizePresetBindings(
       typeof b.footerLogoHeightPx === 'number' && Number.isFinite(b.footerLogoHeightPx)
         ? Math.min(140, Math.max(20, Math.round(b.footerLogoHeightPx)))
         : 32,
+    footerBgAssetId:
+      typeof b.footerBgAssetId === 'string' && b.footerBgAssetId.trim()
+        ? b.footerBgAssetId.trim().slice(0, 80)
+        : undefined,
+    footerBgImageUrl: isSafeDesignImageUrl(b.footerBgImageUrl) ? b.footerBgImageUrl : undefined,
+    footerBgOpacity:
+      typeof b.footerBgOpacity === 'number' && Number.isFinite(b.footerBgOpacity)
+        ? Math.min(1, Math.max(0.05, b.footerBgOpacity))
+        : 1,
+    footerBgFit: normalizeBackgroundFit(b.footerBgFit),
+    footerBgFullBleed: b.footerBgFullBleed !== false,
     footerShowDivider: b.footerShowDivider !== false,
     sealAssetId:
       typeof b.sealAssetId === 'string' && b.sealAssetId.trim()
@@ -227,26 +250,33 @@ export function applyHeaderPresetToDesign(
 ): DocumentDesign {
   const activeLayout = normalizeLayoutPreset(design.layoutPreset);
   const prevBinding = design.presetBindings?.[activeLayout] ?? {};
+  const resolvedId = preset ? preset.id : NO_SECTION_PRESET_ID;
   const nextBindings: Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>> = {
     ...(design.presetBindings ?? {}),
     [activeLayout]: {
       ...prevBinding,
-      headerPresetId: preset?.id,
+      headerPresetId: resolvedId,
     },
   };
   if (!preset) {
     return {
       ...design,
       presetBindings: nextBindings,
-      headerPresetId: undefined,
+      headerPresetId: NO_SECTION_PRESET_ID,
       customHeaderHtml: undefined,
       headerLogoUrl: undefined,
       headerLogoPosition: undefined,
       headerLogoHeightPx: undefined,
+      headerBgAssetId: undefined,
+      headerBgImageUrl: undefined,
+      headerBgOpacity: undefined,
+      headerBgFit: undefined,
+      headerBgFullBleed: undefined,
       headerShowDivider: undefined,
     };
   }
   const logoUrl = resolveAssetUrl(preset.logoAssetId, preset.logoUrl, assets);
+  const bgUrl = resolveAssetUrl(preset.bgAssetId, preset.bgImageUrl, assets);
   return {
     ...design,
     presetBindings: nextBindings,
@@ -255,6 +285,11 @@ export function applyHeaderPresetToDesign(
     headerLogoUrl: logoUrl,
     headerLogoPosition: preset.logoPosition ?? 'left',
     headerLogoHeightPx: preset.logoHeightPx ?? 48,
+    headerBgAssetId: preset.bgAssetId,
+    headerBgImageUrl: bgUrl,
+    headerBgOpacity: preset.bgOpacity ?? 1,
+    headerBgFit: preset.bgFit ?? 'cover',
+    headerBgFullBleed: preset.bgFullBleed !== false,
     headerShowDivider: preset.showDivider !== false,
   };
 }
@@ -266,26 +301,33 @@ export function applyFooterPresetToDesign(
 ): DocumentDesign {
   const activeLayout = normalizeLayoutPreset(design.layoutPreset);
   const prevBinding = design.presetBindings?.[activeLayout] ?? {};
+  const resolvedId = !preset || activeLayout === 'id-dinas' ? NO_SECTION_PRESET_ID : preset.id;
   const nextBindings: Partial<Record<DocumentLayoutPreset, LayoutPresetSectionBinding>> = {
     ...(design.presetBindings ?? {}),
     [activeLayout]: {
       ...prevBinding,
-      footerPresetId: activeLayout === 'id-dinas' ? undefined : preset?.id,
+      footerPresetId: activeLayout === 'id-dinas' ? undefined : resolvedId,
     },
   };
   if (!preset || activeLayout === 'id-dinas') {
     return {
       ...design,
       presetBindings: nextBindings,
-      footerPresetId: undefined,
+      footerPresetId: NO_SECTION_PRESET_ID,
       customFooterHtml: undefined,
       footerLogoUrl: undefined,
       footerLogoPosition: undefined,
       footerLogoHeightPx: undefined,
+      footerBgAssetId: undefined,
+      footerBgImageUrl: undefined,
+      footerBgOpacity: undefined,
+      footerBgFit: undefined,
+      footerBgFullBleed: undefined,
       footerShowDivider: undefined,
     };
   }
   const logoUrl = resolveAssetUrl(preset.logoAssetId, preset.logoUrl, assets);
+  const bgUrl = resolveAssetUrl(preset.bgAssetId, preset.bgImageUrl, assets);
   return {
     ...design,
     presetBindings: nextBindings,
@@ -294,6 +336,11 @@ export function applyFooterPresetToDesign(
     footerLogoUrl: logoUrl,
     footerLogoPosition: preset.logoPosition ?? 'left',
     footerLogoHeightPx: preset.logoHeightPx ?? 32,
+    footerBgAssetId: preset.bgAssetId,
+    footerBgImageUrl: bgUrl,
+    footerBgOpacity: preset.bgOpacity ?? 1,
+    footerBgFit: preset.bgFit ?? 'cover',
+    footerBgFullBleed: preset.bgFullBleed !== false,
     footerShowDivider: preset.showDivider !== false,
   };
 }

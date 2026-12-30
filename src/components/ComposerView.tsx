@@ -51,6 +51,7 @@ import {
   applyFooterPresetToDesign,
   applyHeaderPresetToDesign,
   applySealAssetToDesign,
+  NO_SECTION_PRESET_ID,
   normalizeLayoutPreset,
   switchLayoutPresetDesign,
 } from '../utils/designAssets';
@@ -987,7 +988,11 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             </label>
             <select
               aria-label={t.design.selectHeaderPreset}
-              value={design.headerPresetId || ''}
+              value={
+                !design.headerPresetId || design.headerPresetId === NO_SECTION_PRESET_ID
+                  ? ''
+                  : design.headerPresetId
+              }
               onChange={(e) => {
                 const val = e.target.value;
                 if (!val) {
@@ -1019,9 +1024,11 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               aria-label={t.design.selectFooterPreset}
               disabled={normalizeLayoutPreset(design.layoutPreset) === 'id-dinas'}
               value={
-                normalizeLayoutPreset(design.layoutPreset) === 'id-dinas'
+                normalizeLayoutPreset(design.layoutPreset) === 'id-dinas' ||
+                !design.footerPresetId ||
+                design.footerPresetId === NO_SECTION_PRESET_ID
                   ? ''
-                  : design.footerPresetId || ''
+                  : design.footerPresetId
               }
               onChange={(e) => {
                 const val = e.target.value;

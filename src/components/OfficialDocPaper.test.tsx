@@ -5,7 +5,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { DEFAULT_DOCUMENT_DESIGN } from '../data/seedData';
 import { TRANSLATIONS } from '../i18n/translations';
 import type { ApprovalStep, DesignLibrary, DocumentDesign, Locale } from '../types';
-import { applyFooterPresetToDesign, applyHeaderPresetToDesign, switchLayoutPresetDesign } from '../utils/designAssets';
+import {
+  applyFooterPresetToDesign,
+  applyHeaderPresetToDesign,
+  NO_SECTION_PRESET_ID,
+  switchLayoutPresetDesign,
+} from '../utils/designAssets';
 import { OfficialDocPaper } from './OfficialDocPaper';
 
 // The Node test environment has no DOM; these fixtures contain only trusted HTML.
@@ -346,17 +351,36 @@ test('kr-official renders custom company-info footer while id-dinas omits footer
   assert.equal(d.headerPresetId, 'hdr-kr');
   assert.equal(d.footerPresetId, 'ftr-kr');
 
-  // Switch to id-dinas: KR header/footer must NOT leak into id-dinas
+  // Switch to id-dinas: KR header/footer must NOT leak into id-dinas (defaults to NO_SECTION_PRESET_ID)
   d = switchLayoutPresetDesign(d, 'id-dinas', library);
   assert.equal(d.layoutPreset, 'id-dinas');
-  assert.equal(d.headerPresetId, undefined);
-  assert.equal(d.footerPresetId, undefined);
+  assert.equal(d.headerPresetId, NO_SECTION_PRESET_ID);
+  assert.equal(d.footerPresetId, NO_SECTION_PRESET_ID);
+
+  // Rendering with NO_SECTION_PRESET_ID renders neither header nor footer
+  const noHeaderFooterMarkup = renderToStaticMarkup(
+    <OfficialDocPaper
+      {...props}
+      design={{
+        ...props.design,
+        layoutPreset: 'kr-official',
+        headerPresetId: NO_SECTION_PRESET_ID,
+        footerPresetId: NO_SECTION_PRESET_ID,
+        organizationTitle: 'HIDDEN_ORG_TITLE',
+        addressLine: 'HIDDEN_ADDR_LINE',
+      }}
+      paper={TRANSLATIONS.ko.paper}
+    />
+  );
+  assert.ok(!noHeaderFooterMarkup.includes('<header'));
+  assert.ok(!noHeaderFooterMarkup.includes('HIDDEN_ORG_TITLE'));
+  assert.ok(!noHeaderFooterMarkup.includes('HIDDEN_ADDR_LINE'));
 
   // Bind ID Kop Surat header; attempting to bind footer in id-dinas is ignored
   d = applyHeaderPresetToDesign(d, library.headerPresets[1], library.assets);
   d = applyFooterPresetToDesign(d, library.footerPresets[0], library.assets);
   assert.equal(d.headerPresetId, 'hdr-id');
-  assert.equal(d.footerPresetId, undefined);
+  assert.equal(d.footerPresetId, NO_SECTION_PRESET_ID);
 
   // Switch back to kr-official: KR header & KR footer are restored, ID Kop Surat does NOT leak
   d = switchLayoutPresetDesign(d, 'kr-official', library);
@@ -364,4 +388,41 @@ test('kr-official renders custom company-info footer while id-dinas omits footer
   assert.equal(d.footerPresetId, 'ftr-kr');
   assert.equal(d.presetBindings?.['id-dinas']?.headerPresetId, 'hdr-id');
   assert.equal(d.presetBindings?.['id-dinas']?.footerPresetId, undefined);
+});
+
+test('header and footer background images render with opacity, fit mode, and full-bleed negative margins', () => {
+  const markup = renderToStaticMarkup(
+    <OfficialDocPaper
+      {...props}
+      design={{
+        ...props.design,
+        layoutPreset: 'kcn-standard',
+        density: 'standard',
+        headerPresetId: 'hdr-bg',
+        customHeaderHtml: '<h1>KCN</h1>',
+        headerBgImageUrl: 'data:image/png;base64,HHHH',
+        headerBgOpacity: 0.4,
+        headerBgFit: 'cover',
+        headerBgFullBleed: true,
+        footerPresetId: 'ftr-bg',
+        customFooterHtml: '<p>Footer Info</p>',
+        footerBgImageUrl: 'data:image/png;base64,FFFF',
+        footerBgOpacity: 0.65,
+        footerBgFit: 'contain',
+        footerBgFullBleed: true,
+      }}
+      paper={TRANSLATIONS.ko.paper}
+    />
+  );
+
+  assert.ok(markup.includes('data-testid="header-background-layer"'));
+  assert.ok(markup.includes('data:image/png;base64,HHHH'));
+  assert.ok(markup.includes('opacity:0.4'));
+  assert.ok(markup.includes('-mx-11 -mt-11 px-11 pt-11'));
+
+  assert.ok(markup.includes('data-testid="footer-background-layer"'));
+  assert.ok(markup.includes('data:image/png;base64,FFFF'));
+  assert.ok(markup.includes('opacity:0.65'));
+  assert.ok(markup.includes('object-contain'));
+  assert.ok(markup.includes('-mx-11 -mb-11 px-11 pb-11'));
 });

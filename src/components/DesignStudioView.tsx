@@ -42,6 +42,7 @@ import {
   applyHeaderPresetToDesign,
   applySealAssetToDesign,
   applySignatureAssetToDesign,
+  NO_SECTION_PRESET_ID,
   normalizeLayoutPreset,
   readAndOptimizeImageFile,
   switchLayoutPresetDesign,
@@ -87,6 +88,10 @@ interface PresetDraft {
   logoAssetId: string;
   logoPosition: DesignLogoPosition;
   logoHeightPx: number;
+  bgAssetId: string;
+  bgOpacity: number;
+  bgFit: DesignBackgroundFit;
+  bgFullBleed: boolean;
   showDivider: boolean;
   isDefault: boolean;
 }
@@ -101,6 +106,13 @@ function presetToDraft(preset: DesignSectionPreset): PresetDraft {
     logoAssetId: preset.logoAssetId || '',
     logoPosition: preset.logoPosition || 'left',
     logoHeightPx: preset.logoHeightPx ?? (preset.type === 'header' ? 48 : 32),
+    bgAssetId: preset.bgAssetId || '',
+    bgOpacity:
+      typeof preset.bgOpacity === 'number' && Number.isFinite(preset.bgOpacity)
+        ? preset.bgOpacity
+        : 1,
+    bgFit: preset.bgFit || 'cover',
+    bgFullBleed: preset.bgFullBleed !== false,
     showDivider: preset.showDivider !== false,
     isDefault: Boolean(preset.isDefault),
   };
@@ -118,6 +130,10 @@ function createEmptyDraft(type: 'header' | 'footer'): PresetDraft {
     logoAssetId: '',
     logoPosition: 'left',
     logoHeightPx: type === 'header' ? 48 : 32,
+    bgAssetId: '',
+    bgOpacity: 1,
+    bgFit: 'cover',
+    bgFullBleed: true,
     showDivider: true,
     isDefault: false,
   };
@@ -169,6 +185,8 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
   const [baseDesign, setBaseDesign] = useState<DocumentDesign>(() => ({
     ...designLibrary.defaultDesign,
+    headerPresetId: designLibrary.defaultDesign.headerPresetId || NO_SECTION_PRESET_ID,
+    footerPresetId: designLibrary.defaultDesign.footerPresetId || NO_SECTION_PRESET_ID,
   }));
 
   const activeLayout = normalizeLayoutPreset(baseDesign.layoutPreset);
@@ -240,6 +258,8 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   const livePreviewDesign = useMemo<DocumentDesign>(() => {
     const headerLogoAsset = designLibrary.assets.find((a) => a.id === headerDraft.logoAssetId);
     const footerLogoAsset = designLibrary.assets.find((a) => a.id === footerDraft.logoAssetId);
+    const headerBgAsset = designLibrary.assets.find((a) => a.id === headerDraft.bgAssetId);
+    const footerBgAsset = designLibrary.assets.find((a) => a.id === footerDraft.bgAssetId);
     const useHeaderDraftLive =
       (baseDesign.headerPresetId && baseDesign.headerPresetId === headerDraft.id) ||
       (activeTab === 'headers' && !headerDraft.id);
@@ -257,6 +277,11 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             headerLogoUrl: headerLogoAsset?.dataUrl,
             headerLogoPosition: headerDraft.logoPosition,
             headerLogoHeightPx: headerDraft.logoHeightPx,
+            headerBgAssetId: headerDraft.bgAssetId || undefined,
+            headerBgImageUrl: headerBgAsset?.dataUrl,
+            headerBgOpacity: headerDraft.bgOpacity,
+            headerBgFit: headerDraft.bgFit,
+            headerBgFullBleed: headerDraft.bgFullBleed,
             headerShowDivider: headerDraft.showDivider,
           }
         : {}),
@@ -267,6 +292,11 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             footerLogoUrl: undefined,
             footerLogoPosition: undefined,
             footerLogoHeightPx: undefined,
+            footerBgAssetId: undefined,
+            footerBgImageUrl: undefined,
+            footerBgOpacity: undefined,
+            footerBgFit: undefined,
+            footerBgFullBleed: undefined,
             footerShowDivider: undefined,
           }
         : useFooterDraftLive
@@ -276,6 +306,11 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
               footerLogoUrl: footerLogoAsset?.dataUrl,
               footerLogoPosition: footerDraft.logoPosition,
               footerLogoHeightPx: footerDraft.logoHeightPx,
+              footerBgAssetId: footerDraft.bgAssetId || undefined,
+              footerBgImageUrl: footerBgAsset?.dataUrl,
+              footerBgOpacity: footerDraft.bgOpacity,
+              footerBgFit: footerDraft.bgFit,
+              footerBgFullBleed: footerDraft.bgFullBleed,
               footerShowDivider: footerDraft.showDivider,
             }
           : {}),
@@ -296,6 +331,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     setBusy(true);
     try {
       const logoAsset = designLibrary.assets.find((a) => a.id === draft.logoAssetId);
+      const bgAsset = designLibrary.assets.find((a) => a.id === draft.bgAssetId);
       const saved = await onSavePreset({
         id: draft.id,
         type: draft.type,
@@ -306,6 +342,11 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
         logoUrl: logoAsset?.dataUrl,
         logoPosition: draft.logoPosition,
         logoHeightPx: draft.logoHeightPx,
+        bgAssetId: draft.bgAssetId || undefined,
+        bgImageUrl: bgAsset?.dataUrl,
+        bgOpacity: draft.bgOpacity,
+        bgFit: draft.bgFit,
+        bgFullBleed: draft.bgFullBleed,
         showDivider: draft.showDivider,
         isDefault: draft.isDefault,
       });
@@ -406,8 +447,14 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
       if (headerDraft.logoAssetId === asset.id) {
         setHeaderDraft((prev) => ({ ...prev, logoAssetId: '' }));
       }
+      if (headerDraft.bgAssetId === asset.id) {
+        setHeaderDraft((prev) => ({ ...prev, bgAssetId: '' }));
+      }
       if (footerDraft.logoAssetId === asset.id) {
         setFooterDraft((prev) => ({ ...prev, logoAssetId: '' }));
+      }
+      if (footerDraft.bgAssetId === asset.id) {
+        setFooterDraft((prev) => ({ ...prev, bgAssetId: '' }));
       }
       if (baseDesign.sealAssetId === asset.id) {
         setBaseDesign((prev) => applySealAssetToDesign(prev, null));
@@ -683,6 +730,97 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                 <span className="font-mono text-xs tabular-nums text-[var(--kcn-text-muted)] w-11 text-right">
                   {draft.logoHeightPx}px
                 </span>
+              </div>
+            )}
+          </div>
+
+          {/* Section Background Image (Opacity, Fit, Full-Bleed) */}
+          <div className="rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-bg)] p-3 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+              <div className="flex-1 min-w-0">
+                <label className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1.5">
+                  {type === 'header' ? '헤더 배경 이미지' : '푸터 배경 이미지'}
+                </label>
+                <select
+                  aria-label={type === 'header' ? '헤더 배경 이미지' : '푸터 배경 이미지'}
+                  value={draft.bgAssetId}
+                  onChange={(e) => setDraft({ ...draft, bgAssetId: e.target.value })}
+                  className="w-full rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] px-3 py-2 text-sm text-[var(--kcn-text)] focus:outline-none focus:border-[var(--kcn-accent)]"
+                >
+                  <option value="">{t.design.noBackgroundOption}</option>
+                  {designLibrary.assets.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.category === 'background' ? '배경' : a.category})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {draft.bgAssetId && (
+                <div className="shrink-0">
+                  <label className="block text-xs font-medium text-[var(--kcn-text-muted)] mb-1.5">
+                    비율 맞춤
+                  </label>
+                  <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--kcn-border)] bg-[var(--kcn-surface)] p-1">
+                    {(
+                      [
+                        { fit: 'cover', label: t.design.fitCover, icon: Maximize2 },
+                        { fit: 'contain', label: t.design.fitContain, icon: Minimize2 },
+                        { fit: 'center', label: t.design.fitCenter, icon: Crosshair },
+                      ] as const
+                    ).map(({ fit, label, icon: Icon }) => (
+                      <button
+                        key={fit}
+                        type="button"
+                        title={label}
+                        aria-label={label}
+                        aria-pressed={draft.bgFit === fit}
+                        onClick={() => setDraft({ ...draft, bgFit: fit })}
+                        className={`inline-flex items-center justify-center w-8 h-7 rounded-md transition-colors cursor-pointer ${
+                          draft.bgFit === fit
+                            ? 'bg-[var(--kcn-accent)] text-[var(--kcn-accent-fg)]'
+                            : 'text-[var(--kcn-text-muted)] hover:text-[var(--kcn-text)] hover:bg-[var(--kcn-bg)]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {draft.bgAssetId && (
+              <div className="space-y-2.5 pt-1 border-t border-[var(--kcn-border)]">
+                <div className="flex items-center gap-3">
+                  <label className="text-xs font-medium text-[var(--kcn-text-muted)] whitespace-nowrap">
+                    {t.design.backgroundOpacityLabel}
+                  </label>
+                  <input
+                    type="range"
+                    min={5}
+                    max={100}
+                    step={1}
+                    value={Math.round(draft.bgOpacity * 100)}
+                    onChange={(e) =>
+                      setDraft({ ...draft, bgOpacity: Number(e.target.value) / 100 })
+                    }
+                    className="flex-1 accent-[var(--kcn-accent)]"
+                  />
+                  <span className="font-mono text-xs tabular-nums text-[var(--kcn-text-muted)] w-10 text-right">
+                    {Math.round(draft.bgOpacity * 100)}%
+                  </span>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--kcn-text)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.bgFullBleed}
+                    onChange={(e) => setDraft({ ...draft, bgFullBleed: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[var(--kcn-accent)]"
+                  />
+                  <span>PDF 여백 없이 용지 끝까지 꽉 채우기</span>
+                </label>
               </div>
             )}
           </div>
@@ -1580,7 +1718,11 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
               <select
                 aria-label={t.design.selectHeaderPreset}
-                value={baseDesign.headerPresetId || ''}
+                value={
+                  !baseDesign.headerPresetId || baseDesign.headerPresetId === NO_SECTION_PRESET_ID
+                    ? ''
+                    : baseDesign.headerPresetId
+                }
                 onChange={(e) => {
                   const val = e.target.value;
                   if (!val) {
@@ -1610,7 +1752,13 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
               <select
                 aria-label={t.design.selectFooterPreset}
                 disabled={isFooterDisabledForLayout}
-                value={isFooterDisabledForLayout ? '' : baseDesign.footerPresetId || ''}
+                value={
+                  isFooterDisabledForLayout ||
+                  !baseDesign.footerPresetId ||
+                  baseDesign.footerPresetId === NO_SECTION_PRESET_ID
+                    ? ''
+                    : baseDesign.footerPresetId
+                }
                 onChange={(e) => {
                   const val = e.target.value;
                   if (!val) {

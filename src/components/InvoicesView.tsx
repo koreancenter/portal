@@ -27,6 +27,7 @@ import type {
   Member,
   MemberGroup,
 } from '../types';
+import { NO_SECTION_PRESET_ID } from '../utils/designAssets';
 import { CURRENCY_META, formatCurrencyAmount, SUPPORTED_CURRENCIES } from '../utils/finance';
 import { computeInvoiceTotals, resolveEffectiveInvoiceStatus } from '../utils/invoice';
 import { InvoicePaper } from './InvoicePaper';
@@ -388,12 +389,20 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
             headerLogoUrl: preset.logoUrl,
             headerLogoPosition: preset.logoPosition,
             headerLogoHeightPx: preset.logoHeightPx,
+            headerBgAssetId: preset.bgAssetId,
+            headerBgImageUrl: preset.bgImageUrl,
+            headerBgOpacity: preset.bgOpacity,
+            headerBgFit: preset.bgFit,
+            headerBgFullBleed: preset.bgFullBleed,
             headerShowDivider: preset.showDivider,
           }
         : {
             ...prev.design,
-            headerPresetId: undefined,
+            headerPresetId: NO_SECTION_PRESET_ID,
             customHeaderHtml: undefined,
+            headerLogoUrl: undefined,
+            headerBgAssetId: undefined,
+            headerBgImageUrl: undefined,
           },
     }));
   };
@@ -410,12 +419,20 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
             footerLogoUrl: preset.logoUrl,
             footerLogoPosition: preset.logoPosition,
             footerLogoHeightPx: preset.logoHeightPx,
+            footerBgAssetId: preset.bgAssetId,
+            footerBgImageUrl: preset.bgImageUrl,
+            footerBgOpacity: preset.bgOpacity,
+            footerBgFit: preset.bgFit,
+            footerBgFullBleed: preset.bgFullBleed,
             footerShowDivider: preset.showDivider,
           }
         : {
             ...prev.design,
-            footerPresetId: undefined,
+            footerPresetId: NO_SECTION_PRESET_ID,
             customFooterHtml: undefined,
+            footerLogoUrl: undefined,
+            footerBgAssetId: undefined,
+            footerBgImageUrl: undefined,
           },
     }));
   };
@@ -808,7 +825,11 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 />
                 <Select
                   label={inv.fieldHeaderPreset}
-                  value={form.design.headerPresetId ?? ''}
+                  value={
+                    !form.design.headerPresetId || form.design.headerPresetId === NO_SECTION_PRESET_ID
+                      ? ''
+                      : form.design.headerPresetId
+                  }
                   onChange={(e) => applyHeaderPreset(e.target.value)}
                   options={[
                     { value: '', label: t.design.legacyHeaderOption },
@@ -817,7 +838,11 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 />
                 <Select
                   label={inv.fieldFooterPreset}
-                  value={form.design.footerPresetId ?? ''}
+                  value={
+                    !form.design.footerPresetId || form.design.footerPresetId === NO_SECTION_PRESET_ID
+                      ? ''
+                      : form.design.footerPresetId
+                  }
                   onChange={(e) => applyFooterPreset(e.target.value)}
                   options={[
                     { value: '', label: t.design.legacyFooterOption },

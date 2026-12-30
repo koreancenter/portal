@@ -68,6 +68,7 @@ import {
   MAX_DESIGN_ASSET_DATA_URL_LENGTH,
   isSafeDesignImageUrl,
   normalizeAssetCategory,
+  normalizeBackgroundFit,
   sanitizeDocumentDesign,
 } from '../../src/utils/designAssets';
 import {
@@ -1020,6 +1021,11 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
         logo_url TEXT,
         logo_position TEXT DEFAULT 'left',
         logo_height_px INTEGER DEFAULT 48,
+        bg_asset_id TEXT,
+        bg_image_url TEXT,
+        bg_opacity REAL DEFAULT 1,
+        bg_fit TEXT DEFAULT 'cover',
+        bg_full_bleed INTEGER NOT NULL DEFAULT 1,
         show_divider INTEGER NOT NULL DEFAULT 1,
         is_default INTEGER NOT NULL DEFAULT 0,
         group_code TEXT REFERENCES member_groups(code) ON DELETE CASCADE,
@@ -1057,7 +1063,25 @@ async function ensureDesignTables(db: D1Database): Promise<void> {
     .run();
 }
 
+async function ensureSectionBackgroundColumns(db: D1Database): Promise<void> {
+  const cols = [
+    'ALTER TABLE design_section_presets ADD COLUMN bg_asset_id TEXT',
+    'ALTER TABLE design_section_presets ADD COLUMN bg_image_url TEXT',
+    'ALTER TABLE design_section_presets ADD COLUMN bg_opacity REAL DEFAULT 1',
+    "ALTER TABLE design_section_presets ADD COLUMN bg_fit TEXT DEFAULT 'cover'",
+    'ALTER TABLE design_section_presets ADD COLUMN bg_full_bleed INTEGER NOT NULL DEFAULT 1',
+  ];
+  for (const sql of cols) {
+    try {
+      await db.prepare(sql).run();
+    } catch {
+      // Column already exists
+    }
+  }
+}
+
 function rowToDesignPreset(r: Record<string, unknown>): DesignSectionPreset {
+  const rawBgOpacity = r.bg_opacity != null ? Number(r.bg_opacity) : undefined;
   return {
     id: String(r.id),
     groupCode: typeof r.group_code === 'string' ? r.group_code : null,
@@ -1070,6 +1094,14 @@ function rowToDesignPreset(r: Record<string, unknown>): DesignSectionPreset {
     logoPosition:
       r.logo_position === 'center' || r.logo_position === 'right' ? r.logo_position : 'left',
     logoHeightPx: typeof r.logo_height_px === 'number' ? r.logo_height_px : Number(r.logo_height_px) || 48,
+    bgAssetId: r.bg_asset_id ? String(r.bg_asset_id) : undefined,
+    bgImageUrl: r.bg_image_url ? String(r.bg_image_url) : undefined,
+    bgOpacity:
+      rawBgOpacity !== undefined && Number.isFinite(rawBgOpacity)
+        ? Math.min(1, Math.max(0.05, rawBgOpacity))
+        : 1,
+    bgFit: normalizeBackgroundFit(r.bg_fit),
+    bgFullBleed: r.bg_full_bleed !== 0,
     showDivider: r.show_divider !== 0,
     isDefault: Boolean(r.is_default),
     createdBy: String(r.created_by || 'kcn-admin'),
@@ -4311,12 +4343,22 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
     const logoPosition: DesignLogoPosition =
       b.logoPosition === 'center' || b.logoPosition === 'right' ? b.logoPosition : 'left';
     const logoHeightPx = Math.min(140, Math.max(20, Number(b.logoHeightPx) || (type === 'header' ? 48 : 32)));
+    const bgAssetId = typeof b.bgAssetId === 'string' && b.bgAssetId.trim() ? b.bgAssetId.trim() : undefined;
+    const rawBgUrl = typeof b.bgImageUrl === 'string' ? b.bgImageUrl.trim() : undefined;
+    const bgImageUrl = rawBgUrl && isSafeDesignImageUrl(rawBgUrl) ? rawBgUrl : undefined;
+    const bgOpacity =
+      typeof b.bgOpacity === 'number' && Number.isFinite(b.bgOpacity)
+        ? Math.min(1, Math.max(0.05, b.bgOpacity))
+        : 1;
+    const bgFit = normalizeBackgroundFit(b.bgFit);
+    const bgFullBleed = b.bgFullBleed !== false;
     const showDivider = b.showDivider !== false;
     const isDefault = Boolean(b.isDefault);
     const now = new Date().toISOString();
 
     await ensureDesignTables(db);
-    if (!(await designAssetsBelongToScope(db, [logoAssetId], groupCode))) {
+    await ensureSectionBackgroundColumns(db);
+    if (!(await designAssetsBelongToScope(db, [logoAssetId, bgAssetId], groupCode))) {
       return json({ error: 'Preset references an asset outside this design library.' }, 400);
     }
     const requestedId = typeof b.id === 'string' && b.id.trim() ? b.id.trim() : '';
@@ -4346,6 +4388,11 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         logoUrl,
         logoPosition,
         logoHeightPx,
+        bgAssetId,
+        bgImageUrl,
+        bgOpacity,
+        bgFit,
+        bgFullBleed,
         showDivider,
         isDefault,
         updatedAt: now,
@@ -4354,7 +4401,9 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         .prepare(
           `UPDATE design_section_presets
            SET name = ?, description = ?, html = ?, logo_asset_id = ?, logo_url = ?,
-               logo_position = ?, logo_height_px = ?, show_divider = ?, is_default = ?, updated_at = ?
+               logo_position = ?, logo_height_px = ?,
+               bg_asset_id = ?, bg_image_url = ?, bg_opacity = ?, bg_fit = ?, bg_full_bleed = ?,
+               show_divider = ?, is_default = ?, updated_at = ?
            WHERE id = ? AND group_code IS ?`
         )
         .bind(
@@ -4365,6 +4414,11 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           saved.logoUrl ?? null,
           saved.logoPosition ?? 'left',
           saved.logoHeightPx ?? 48,
+          saved.bgAssetId ?? null,
+          saved.bgImageUrl ?? null,
+          saved.bgOpacity ?? 1,
+          saved.bgFit ?? 'cover',
+          saved.bgFullBleed === false ? 0 : 1,
           saved.showDivider ? 1 : 0,
           saved.isDefault ? 1 : 0,
           saved.updatedAt,
@@ -4385,6 +4439,11 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         logoUrl,
         logoPosition,
         logoHeightPx,
+        bgAssetId,
+        bgImageUrl,
+        bgOpacity,
+        bgFit,
+        bgFullBleed,
         showDivider,
         isDefault,
         createdBy: user.loginId,
@@ -4395,9 +4454,10 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
         .prepare(
           `INSERT INTO design_section_presets (
             id, type, name, description, html, logo_asset_id, logo_url, group_code,
-            logo_position, logo_height_px, show_divider, is_default,
+            logo_position, logo_height_px, bg_asset_id, bg_image_url, bg_opacity, bg_fit, bg_full_bleed,
+            show_divider, is_default,
             created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           saved.id,
@@ -4410,6 +4470,11 @@ export async function onRequest(context: { request: Request; env: CloudflareEnv 
           saved.groupCode ?? null,
           saved.logoPosition ?? 'left',
           saved.logoHeightPx ?? 48,
+          saved.bgAssetId ?? null,
+          saved.bgImageUrl ?? null,
+          saved.bgOpacity ?? 1,
+          saved.bgFit ?? 'cover',
+          saved.bgFullBleed === false ? 0 : 1,
           saved.showDivider ? 1 : 0,
           saved.isDefault ? 1 : 0,
           saved.createdBy,

@@ -96,8 +96,12 @@ export async function renderOfficialDocToPdfBase64(
     compress: true,
   });
 
-  const printableWidthMm = A4_WIDTH_MM - PAGE_MARGIN_MM * 2;
-  const printableHeightMm = A4_HEIGHT_MM - PAGE_MARGIN_MM * 2;
+  // Full-page A4 canvases (.kcn-a4-page) already carry internal paper padding,
+  // so render edge-to-edge (0mm margin) to let full-bleed header/footer backgrounds
+  // fill the PDF page without an extra outer white border.
+  const pageMarginMm = element.classList.contains('kcn-a4-page') ? 0 : PAGE_MARGIN_MM;
+  const printableWidthMm = A4_WIDTH_MM - pageMarginMm * 2;
+  const printableHeightMm = A4_HEIGHT_MM - pageMarginMm * 2;
   const pxPerMm = canvas.width / printableWidthMm;
   const pageSliceHeightPx = Math.floor(printableHeightMm * pxPerMm);
 
@@ -136,8 +140,8 @@ export async function renderOfficialDocToPdfBase64(
     pdf.addImage(
       sliceDataUrl,
       'JPEG',
-      PAGE_MARGIN_MM,
-      PAGE_MARGIN_MM,
+      pageMarginMm,
+      pageMarginMm,
       printableWidthMm,
       renderedHeightMm,
       undefined,

@@ -1,7 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { TranslationDict } from '../i18n/translations';
-import type { ApprovalStep, DocumentDesign, DocumentFontStyle, SecurityLevel } from '../types';
-import { isSafeDesignImageUrl } from '../utils/designAssets';
+import type {
+  ApprovalStep,
+  DesignBackgroundFit,
+  DocumentDesign,
+  DocumentFontStyle,
+  SecurityLevel,
+} from '../types';
+import { isSafeDesignImageUrl, NO_SECTION_PRESET_ID } from '../utils/designAssets';
 import { sanitizeDocumentHtml } from '../utils/sanitize';
 
 const SERIF_FONT_LINK_ID = 'kcn-font-noto-serif-kr';
@@ -44,6 +50,50 @@ export function useOfficialDocFont(fontStyle: DocumentDesign['fontStyle']): void
     }
   }, [fontStyle]);
 }
+
+function getSectionBgFitClass(fit?: DesignBackgroundFit): string {
+  if (fit === 'contain') return 'w-full h-full object-contain';
+  if (fit === 'center') return 'max-w-[85%] max-h-[85%] object-contain';
+  return 'w-full h-full object-cover';
+}
+
+function getHeaderBleedClass(density: DocumentDesign['density'], fullBleed: boolean): string {
+  if (!fullBleed) return '';
+  return density === 'compact' ? '-mx-8 -mt-8 px-8 pt-8' : '-mx-11 -mt-11 px-11 pt-11';
+}
+
+function getFooterBleedClass(density: DocumentDesign['density'], fullBleed: boolean): string {
+  if (!fullBleed) return '';
+  return density === 'compact' ? '-mx-8 -mb-8 px-8 pb-8' : '-mx-11 -mb-11 px-11 pb-11';
+}
+
+const DocSectionBackgroundLayer: React.FC<{
+  imageUrl?: string;
+  opacity?: number;
+  fit?: DesignBackgroundFit;
+  testId: string;
+}> = ({ imageUrl, opacity, fit, testId }) => {
+  if (!imageUrl) return null;
+  const safeOpacity =
+    typeof opacity === 'number' && Number.isFinite(opacity)
+      ? Math.min(1, Math.max(0.05, opacity))
+      : 1;
+  return (
+    <div
+      aria-hidden="true"
+      data-testid={testId}
+      className="pointer-events-none absolute inset-0 z-0 overflow-hidden flex items-center justify-center"
+    >
+      <img
+        src={imageUrl}
+        alt=""
+        referrerPolicy="no-referrer"
+        className={getSectionBgFitClass(fit)}
+        style={{ opacity: safeOpacity }}
+      />
+    </div>
+  );
+};
 
 export const DocBackgroundLayers: React.FC<{ design: DocumentDesign }> = ({ design }) => {
   const safeBackgroundImageUrl = useMemo(
@@ -220,10 +270,16 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
     () => (isSafeDesignImageUrl(design.headerLogoUrl) ? design.headerLogoUrl : undefined),
     [design.headerLogoUrl]
   );
+  const safeHeaderBgUrl = useMemo(
+    () => (isSafeDesignImageUrl(design.headerBgImageUrl) ? design.headerBgImageUrl : undefined),
+    [design.headerBgImageUrl]
+  );
 
   const showApprovalBox = design.showApprovalBox !== false;
   const headerLogoPos = design.headerLogoPosition || 'left';
   const headerLogoHeight = Math.min(140, Math.max(20, design.headerLogoHeightPx ?? 48));
+  const headerFullBleed = Boolean(safeHeaderBgUrl) && design.headerBgFullBleed !== false;
+  const headerBleedClass = getHeaderBleedClass(design.density, headerFullBleed);
 
   const approvalNode = (
     <DocApprovalTable
@@ -236,15 +292,30 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
     />
   );
 
+  if (design.headerPresetId === NO_SECTION_PRESET_ID) {
+    return approvalNode ? <header className="flex justify-end pb-2">{approvalNode}</header> : null;
+  }
+
   const useCustomHeader =
-    Boolean(design.headerPresetId) || hasMeaningfulSectionHtml(safeCustomHeaderHtml);
+    Boolean(design.headerPresetId) ||
+    hasMeaningfulSectionHtml(safeCustomHeaderHtml) ||
+    Boolean(safeHeaderBgUrl);
 
   if (useCustomHeader) {
     const hasHtml = hasMeaningfulSectionHtml(safeCustomHeaderHtml);
     return (
       <header
-        className={`${design.headerShowDivider !== false ? 'border-b-2 border-neutral-900 pb-4' : 'pb-2'}`}
+        className={`relative overflow-hidden ${headerBleedClass} ${
+          safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[84px]' : ''
+        } ${design.headerShowDivider !== false ? 'border-b-2 border-neutral-900 pb-4' : 'pb-3'}`}
       >
+        <DocSectionBackgroundLayer
+          imageUrl={safeHeaderBgUrl}
+          opacity={design.headerBgOpacity}
+          fit={design.headerBgFit}
+          testId="header-background-layer"
+        />
+        <div className="relative z-10">
         {headerLogoPos === 'center' || !hasHtml ? (
           <div className="space-y-2.5">
             {safeHeaderLogoUrl && (
@@ -300,6 +371,7 @@ export const DocLetterhead: React.FC<DocLetterheadProps> = ({
             {approvalNode}
           </div>
         )}
+        </div>
       </header>
     );
   }
@@ -587,24 +659,46 @@ export const DocKrOfficialHeader: React.FC<{
     () => (isSafeDesignImageUrl(design.headerLogoUrl) ? design.headerLogoUrl : undefined),
     [design.headerLogoUrl]
   );
+  const safeHeaderBgUrl = useMemo(
+    () => (isSafeDesignImageUrl(design.headerBgImageUrl) ? design.headerBgImageUrl : undefined),
+    [design.headerBgImageUrl]
+  );
   const headerLogoPos = design.headerLogoPosition || 'center';
+  if (design.headerPresetId === NO_SECTION_PRESET_ID) {
+    return null;
+  }
   const headerLogoHeight = Math.min(140, Math.max(20, design.headerLogoHeightPx ?? 48));
   const useCustomHeader =
-    Boolean(design.headerPresetId) || hasMeaningfulSectionHtml(safeCustomHeaderHtml);
+    Boolean(design.headerPresetId) ||
+    hasMeaningfulSectionHtml(safeCustomHeaderHtml) ||
+    Boolean(safeHeaderBgUrl);
+  const headerFullBleed = Boolean(safeHeaderBgUrl) && design.headerBgFullBleed !== false;
+  const headerBleedClass = getHeaderBleedClass(design.density, headerFullBleed);
 
   if (useCustomHeader) {
+    const hasHtml = hasMeaningfulSectionHtml(safeCustomHeaderHtml);
     return (
       <header
         data-testid="kr-official-custom-header"
-        className={`${design.headerShowDivider === true ? 'border-b border-neutral-300 pb-3' : 'pb-2'}`}
+        className={`relative overflow-hidden ${headerBleedClass} ${
+          safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[84px]' : ''
+        } ${design.headerShowDivider === true ? 'border-b border-neutral-300 pb-3' : 'pb-3'}`}
       >
-        <DocCustomHeaderBlock
-          safeHeaderLogoUrl={safeHeaderLogoUrl}
-          safeCustomHeaderHtml={safeCustomHeaderHtml}
-          logoPos={headerLogoPos}
-          logoHeight={headerLogoHeight}
-          altText={design.organizationTitle || paper.logo}
+        <DocSectionBackgroundLayer
+          imageUrl={safeHeaderBgUrl}
+          opacity={design.headerBgOpacity}
+          fit={design.headerBgFit}
+          testId="header-background-layer"
         />
+        <div className="relative z-10">
+          <DocCustomHeaderBlock
+            safeHeaderLogoUrl={safeHeaderLogoUrl}
+            safeCustomHeaderHtml={safeCustomHeaderHtml}
+            logoPos={headerLogoPos}
+            logoHeight={headerLogoHeight}
+            altText={design.organizationTitle || paper.logo}
+          />
+        </div>
       </header>
     );
   }
@@ -644,22 +738,46 @@ export const DocKopSuratHeader: React.FC<{
     () => (isSafeDesignImageUrl(design.headerLogoUrl) ? design.headerLogoUrl : undefined),
     [design.headerLogoUrl]
   );
+  const safeHeaderBgUrl = useMemo(
+    () => (isSafeDesignImageUrl(design.headerBgImageUrl) ? design.headerBgImageUrl : undefined),
+    [design.headerBgImageUrl]
+  );
   const headerLogoPos = design.headerLogoPosition || 'left';
+  if (design.headerPresetId === NO_SECTION_PRESET_ID) {
+    return null;
+  }
   const headerLogoHeight = Math.min(140, Math.max(20, design.headerLogoHeightPx ?? 64));
   const useCustomHeader =
-    Boolean(design.headerPresetId) || hasMeaningfulSectionHtml(safeCustomHeaderHtml);
+    Boolean(design.headerPresetId) ||
+    hasMeaningfulSectionHtml(safeCustomHeaderHtml) ||
+    Boolean(safeHeaderBgUrl);
+  const headerFullBleed = Boolean(safeHeaderBgUrl) && design.headerBgFullBleed !== false;
+  const headerBleedClass = getHeaderBleedClass(design.density, headerFullBleed);
 
   if (useCustomHeader) {
+    const hasHtml = hasMeaningfulSectionHtml(safeCustomHeaderHtml);
     return (
       <header data-testid="id-kop-surat-header" className="pb-1">
-        <div className="pb-2.5">
-          <DocCustomHeaderBlock
-            safeHeaderLogoUrl={safeHeaderLogoUrl}
-            safeCustomHeaderHtml={safeCustomHeaderHtml}
-            logoPos={headerLogoPos}
-            logoHeight={headerLogoHeight}
-            altText={design.organizationTitle || paper.logo}
+        <div
+          className={`relative overflow-hidden ${headerBleedClass} ${
+            safeHeaderBgUrl && !hasHtml && !safeHeaderLogoUrl ? 'min-h-[84px]' : ''
+          } pb-3`}
+        >
+          <DocSectionBackgroundLayer
+            imageUrl={safeHeaderBgUrl}
+            opacity={design.headerBgOpacity}
+            fit={design.headerBgFit}
+            testId="header-background-layer"
           />
+          <div className="relative z-10">
+            <DocCustomHeaderBlock
+              safeHeaderLogoUrl={safeHeaderLogoUrl}
+              safeCustomHeaderHtml={safeCustomHeaderHtml}
+              logoPos={headerLogoPos}
+              logoHeight={headerLogoHeight}
+              altText={design.organizationTitle || paper.logo}
+            />
+          </div>
         </div>
         {design.headerShowDivider !== false && (
           <>
@@ -786,22 +904,42 @@ export const DocFooterSection: React.FC<{
     () => (isSafeDesignImageUrl(design.footerLogoUrl) ? design.footerLogoUrl : undefined),
     [design.footerLogoUrl]
   );
+  const safeFooterBgUrl = useMemo(
+    () => (isSafeDesignImageUrl(design.footerBgImageUrl) ? design.footerBgImageUrl : undefined),
+    [design.footerBgImageUrl]
+  );
+
+  if (design.footerPresetId === NO_SECTION_PRESET_ID) {
+    return null;
+  }
 
   const footerLogoPos = design.footerLogoPosition || 'left';
   const footerLogoHeight = Math.min(120, Math.max(20, design.footerLogoHeightPx ?? 32));
   const hasHtml = hasMeaningfulSectionHtml(safeCustomFooterHtml);
-  const useCustomFooter = Boolean(design.footerPresetId) || hasHtml;
+  const useCustomFooter =
+    Boolean(design.footerPresetId) || hasHtml || Boolean(safeFooterBgUrl);
+  const footerFullBleed = Boolean(safeFooterBgUrl) && design.footerBgFullBleed !== false;
+  const footerBleedClass = getFooterBleedClass(design.density, footerFullBleed);
 
   if (useCustomFooter) {
     return (
       <div
         data-testid="custom-footer-section"
-        className={`${
+        className={`relative overflow-hidden ${footerBleedClass} ${
+          safeFooterBgUrl && !hasHtml && !safeFooterLogoUrl ? 'min-h-[56px]' : ''
+        } ${
           !hideTopDivider && design.footerShowDivider !== false
             ? 'border-t border-neutral-200 pt-3'
-            : 'pt-1'
-        } text-[11px] text-neutral-600`}
+            : 'pt-2'
+        } ${!footerFullBleed ? 'pb-1' : ''} text-[11px] text-neutral-600`}
       >
+        <DocSectionBackgroundLayer
+          imageUrl={safeFooterBgUrl}
+          opacity={design.footerBgOpacity}
+          fit={design.footerBgFit}
+          testId="footer-background-layer"
+        />
+        <div className="relative z-10">
         {footerLogoPos === 'center' || !hasHtml ? (
           <div className="space-y-2 text-center">
             {safeFooterLogoUrl && (
@@ -851,6 +989,7 @@ export const DocFooterSection: React.FC<{
             />
           </div>
         )}
+        </div>
       </div>
     );
   }

@@ -52,6 +52,7 @@ import {
   MAX_DESIGN_ASSET_DATA_URL_LENGTH,
   isSafeDesignImageUrl,
   normalizeAssetCategory,
+  normalizeBackgroundFit,
   sanitizeDocumentDesign,
 } from './src/utils/designAssets';
 import {
@@ -2668,6 +2669,15 @@ async function startServer(): Promise<void> {
     const logoPosition: DesignLogoPosition =
       b.logoPosition === 'center' || b.logoPosition === 'right' ? b.logoPosition : 'left';
     const logoHeightPx = Math.min(140, Math.max(20, Number(b.logoHeightPx) || (type === 'header' ? 48 : 32)));
+    const bgAssetId = typeof b.bgAssetId === 'string' && b.bgAssetId.trim() ? b.bgAssetId.trim() : undefined;
+    const rawBgUrl = typeof b.bgImageUrl === 'string' ? b.bgImageUrl.trim() : undefined;
+    const bgImageUrl = rawBgUrl && isSafeDesignImageUrl(rawBgUrl) ? rawBgUrl : undefined;
+    const bgOpacity =
+      typeof b.bgOpacity === 'number' && Number.isFinite(b.bgOpacity)
+        ? Math.min(1, Math.max(0.05, b.bgOpacity))
+        : 1;
+    const bgFit = normalizeBackgroundFit(b.bgFit);
+    const bgFullBleed = b.bgFullBleed !== false;
     const showDivider = b.showDivider !== false;
     const isDefault = Boolean(b.isDefault);
     const now = new Date().toISOString();
@@ -2694,6 +2704,11 @@ async function startServer(): Promise<void> {
         logoUrl,
         logoPosition,
         logoHeightPx,
+        bgAssetId,
+        bgImageUrl,
+        bgOpacity,
+        bgFit,
+        bgFullBleed,
         showDivider,
         isDefault: isDefault || Boolean(list[existingIdx].isDefault),
         updatedAt: now,
@@ -2710,6 +2725,11 @@ async function startServer(): Promise<void> {
         logoUrl,
         logoPosition,
         logoHeightPx,
+        bgAssetId,
+        bgImageUrl,
+        bgOpacity,
+        bgFit,
+        bgFullBleed,
         showDivider,
         isDefault: isDefault || list.length === 0,
         createdBy: req.authUser!.loginId,

@@ -379,6 +379,10 @@ html[data-theme="winter"] {
 }
 
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
   body * {
     visibility: hidden;
   }
