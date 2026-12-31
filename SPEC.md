@@ -1,3 +1,14 @@
+---
+title: "KCN Membership Portal"
+stage: "live"
+priority: "P0"
+target_window: "2027-01"
+tools: ["VS Code", "Antigravity"]
+infra: ["Cloudflare Pages", "Cloudflare D1", "Cloudflare R2", "Resend"]
+deploy_url: "https://portal.koreancenter.net"
+next_action: "프로덕션 D1 마이그레이션(0017) 및 그룹 관리 일괄 작업 최종 QA 검증"
+---
+
 # SPEC.md — KCN Membership Portal 제품 및 기술 명세서
 
 > **대상 서비스**: Korean Center Global Network Membership Portal (`portal.koreancenter.net`)  
